@@ -4,19 +4,23 @@
 
   ① 结构对      —— raw.doc_asset 的字段数、必填列、分区键与定义一致
   ② 写得进去    —— 追加后行数正确、数据真的进了对象存储
-  ③ 有版本      —— 版本锚点是 Nessie 的 commit/ref，**不是 Iceberg snapshot**
-  ④ 别人读得到  —— Trino 立即可读同一张表且行数一致（跨引擎）
+③ 有版本      —— 版本锚点是 Nessie 的 ref + commit hash，**不是 Iceberg snapshot**
+④ 别人读得到  —— Trino 立即可读同一张表且行数一致（跨引擎）
 
 ④ 是最容易被跳过、也最关键的一条：PyIceberg 写进去只有 PyIceberg 能看见，
 那就等于没有湖仓。Trino 读到 = 这份数据「对外成立」。
 
-③ 的说明（重要，别当 bug 修）：
-    Nessie 的 Iceberg REST catalog **只返回当前快照**，表的历史在 Nessie 自己的
-    commit log 里。这是设计，不是缺陷（官方文档 «Time travel with Iceberg REST»）。
-    所以「按 snapshot_id 回放」这条路在 Nessie 下**不存在**，回放的单位只能是
-    Nessie 的 branch / tag（REST 前缀），或记录 commit hash。
-    这里用一条断言把这个语义**钉住**：哪天换了 catalog 真出现多个快照，这条会 FAIL，
-    提醒你「时间旅行的实现方式变了，去重审锚点设计」。
+③ 怎么证（三条断言，缺一条这一层就没真正成立）：
+    ⓐ 负向：把 64 位 hash 当 Iceberg REST 引用前缀 → 必须 400。
+       这条钉住「hash 不是地址」，谁再想写 scan(snapshot_id=…) 都会被这条拦下。
+    ⓑ 正向：在 H1 打 tag → main 追加一批 → 读 tag 仍是旧行数、读 main 是新行数。
+       这才叫「时间旅行真的能用」，而不是「我读到了 1 个快照所以大概不能用」。
+    ⓒ 同一张表在两个引用下 current_snapshot_id 不同，且各自都只暴露 1 个快照 ——
+       说明 snapshot_id 只在某个引用上下文里有意义，所以锚点必须是 (ref, hash) 二元组。
+
+    Nessie 只返回当前快照，历史在它自己的 commit log 里。这是设计，不是缺陷
+    （官方文档 «Time travel with Iceberg REST»）。上一版这里只断言「只暴露 1 个快照」，
+    那只证明了「不能用 snapshot 回放」，等于什么都没证 —— 现在升级成上面三条。
 
 写入验证跑在 raw.doc_asset_verify 上，不污染真表；跑完删掉，可重复执行。
 
@@ -29,10 +33,8 @@
 
 from __future__ import annotations
 
-import json
 import subprocess
 import sys
-import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -41,26 +43,39 @@ import pyarrow as pa
 DATA_MODEL = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(DATA_MODEL))
 
-from lakehouse.catalog import arrow_schema_for, catalog, config, load_table  # noqa: E402
+from lakehouse.catalog import (  # noqa: E402
+    NessieError,
+    arrow_schema_for,
+    catalog,
+    config,
+    create_tag,
+    current_commit,
+    delete_ref,
+    iceberg_ref_status,
+    load_table,
+)
 from lakehouse.raw_tables import NAMESPACE, RAW_TABLES  # noqa: E402
 
 COMPOSE = DATA_MODEL.parent / "data-platform" / "infra" / "docker-compose.yml"
 VERIFY_NAME = "doc_asset_verify"
-NESSIE_API = "http://localhost:19120/api/v1"
+VERIFY_TAG = "verify_tt"
 
 results: list[tuple[str, bool, str]] = []
-
-
-def nessie_hash(branch: str = "main") -> str:
-    """当前 Nessie 分支的 commit hash —— Nessie 下这才是真正的「版本锚点」。"""
-    with urllib.request.urlopen(f"{NESSIE_API}/trees/tree/{branch}", timeout=10) as resp:
-        return json.loads(resp.read())["hash"]
 
 
 def check(label: str, ok: bool, detail: str = "") -> bool:
     results.append((label, ok, detail))
     print(f"  {'PASS' if ok else 'FAIL'}  {label}" + (f"\n        {detail}" if detail else ""))
     return ok
+
+
+def cleanup() -> None:
+    """删掉验证用 tag。不存在就静默跳过 —— 这个脚本要能重复跑。"""
+    try:
+        delete_ref(VERIFY_TAG, "tag")
+        print(f"  [cleanup] 已删 tag {VERIFY_TAG}")
+    except NessieError:
+        pass
 
 
 def trino(sql: str) -> tuple[int, str]:
@@ -149,8 +164,9 @@ def main() -> int:
     )
     print()
 
-    # ---------- ②③ 写入 + 时间旅行（在 verify 表上做） ----------
+    # ---------- ② 写入 + 造出两个版本（在 verify 表上做） ----------
     print(f"② 写入 raw.{VERIFY_NAME}（不污染真表）")
+    cleanup()
     if cat.table_exists((NAMESPACE, VERIFY_NAME)):
         cat.drop_table((NAMESPACE, VERIFY_NAME))
     cat.create_table(
@@ -163,33 +179,69 @@ def main() -> int:
     try:
         t = load_table((NAMESPACE, VERIFY_NAME))
         t.append(sample_batch(day=1, count=2, batch_tag="a"), snapshot_properties={"batch": "first"})
-        hash_after_first = nessie_hash()
+        h_first = current_commit()
+        # 第二批之前打 tag：这一步不是流程装饰，是「能读回旧版本」的唯一前提。
+        create_tag(VERIFY_TAG, at=h_first)
 
         t = load_table((NAMESPACE, VERIFY_NAME))
         t.append(sample_batch(day=2, count=1, batch_tag="b"), snapshot_properties={"batch": "second"})
         t = load_table((NAMESPACE, VERIFY_NAME))
+        h_second = current_commit()
     except Exception as e:  # noqa: BLE001
         print(f"  [FATAL] 写入失败：{type(e).__name__}: {str(e)[:400]}")
+        cleanup()
         cat.drop_table((NAMESPACE, VERIFY_NAME))
         return 5
 
     rows = t.scan().to_arrow().num_rows
     check("两次追加后共 3 行（数据没丢）", rows == 3, f"实际 {rows} 行")
+    check("每次落盘都能拿到 64 位 commit hash", len(h_first) == 64 and len(h_second) == 64,
+          f"{h_first[:12]}… → {h_second[:12]}…")
+    check("两次追加落在两个不同的 commit 上", h_first != h_second, "" if h_first != h_second else "hash 一样？")
 
-    # ---------- ③ 版本锚点 ----------
+    # ---------- ③ 版本锚点（三条断言，见文件头） ----------
     print("\n③ 版本锚点（Nessie 语义）")
-    n_snap = len(t.metadata.snapshots)
+
+    # ⓐ 负向：hash 不能当引用名。这条是防回归的护栏，不是凑数。
+    status = iceberg_ref_status(h_first)
     check(
-        "catalog 只暴露当前快照 —— 这是 Nessie 的语义，不是缺陷",
-        n_snap == 1,
-        f"实际暴露 {n_snap} 个。若 >1，说明 catalog 行为变了，"
-        f"去重审「时间旅行靠 snapshot_id 还是 Nessie ref」这个结论。",
+        "ⓐ 拿 commit hash 当 Iceberg 引用前缀 → 必须被拒（400）",
+        status == 400,
+        f"实际 HTTP {status}。若变成 200，说明 Nessie 支持按 hash 读了，"
+        f"「回滚前先打 tag」这条规矩要重审。",
     )
-    check("能拿到 Nessie commit hash 作为回查锚点", len(hash_after_first) == 64, hash_after_first[:16] + "…")
-    print(
-        "        回放方式：Nessie ref（branch/tag）+ REST 前缀，"
-        "不是 snapshot_id。当前 main = " + nessie_hash()[:16] + "…"
+
+    # ⓑ 正向：tag 读旧版本、main 读新版本。这才叫「时间旅行能用」。
+    try:
+        t_at_tag = load_table((NAMESPACE, VERIFY_NAME), ref=VERIFY_TAG)
+    except Exception as e:  # noqa: BLE001
+        print(f"  [FATAL] 按 tag 读不回来：{type(e).__name__}: {str(e)[:300]}")
+        cleanup()
+        cat.drop_table((NAMESPACE, VERIFY_NAME))
+        return 5
+    rows_tag = t_at_tag.scan().to_arrow().num_rows
+    rows_main = t.scan().to_arrow().num_rows
+    check(
+        "ⓑ 按 tag 读回旧版本：tag 2 行 / main 3 行",
+        rows_tag == 2 and rows_main == 3,
+        f"tag@{VERIFY_TAG}={rows_tag} 行，main={rows_main} 行",
     )
+
+    # ⓒ snapshot_id 不是全局地址：同一张表在两个引用下 id 不同，各自只暴露 1 个快照。
+    snap_tag = t_at_tag.metadata.current_snapshot_id
+    snap_main = t.metadata.current_snapshot_id
+    check(
+        "ⓒ 两个引用的 current_snapshot_id 不同 —— 所以锚点必须是 (ref, hash)",
+        snap_tag != snap_main,
+        f"tag={snap_tag} main={snap_main}",
+    )
+    check(
+        "ⓒ 每个引用都只暴露 1 个快照 —— Nessie 语义，不是缺陷",
+        len(t.metadata.snapshots) == 1 and len(t_at_tag.metadata.snapshots) == 1,
+        f"main={len(t.metadata.snapshots)} tag={len(t_at_tag.metadata.snapshots)}。"
+        f"若 >1，catalog 行为变了，去重审锚点设计。",
+    )
+    print(f"        锚点写法：ref=main + hash={h_second[:12]}…；回看旧点：ref={VERIFY_TAG}")
 
     # ---------- ④ 跨引擎 ----------
     print("\n④ Trino 能否立即读到")
@@ -201,15 +253,16 @@ def main() -> int:
         check("Trino 行数与 PyIceberg 一致", got == "3", f"Trino={got} 期望=3")
 
     # ---------- 清理 ----------
+    cleanup()
     cat.drop_table((NAMESPACE, VERIFY_NAME))
-    print(f"\n已清理 raw.{VERIFY_NAME}（真表 raw.doc_asset 未被动过）")
+    print(f"\n已清理 raw.{VERIFY_NAME} 与 tag {VERIFY_TAG}（真表 raw.doc_asset 未被动过）")
 
     failed = [r for r in results if not r[1]]
     print("=" * 62)
     if failed:
         print(f"未通过 {len(failed)} 项：{[r[0] for r in failed]}")
         return 4 if any("字段" in r[0] or "必填" in r[0] or "分区" in r[0] for r in failed) else 5
-    print("raw 层成立：结构对、写得进、有版本锚点、Trino 读得到。")
+    print("raw 层成立：结构对、写得进、版本锚点是 (ref, hash)、Trino 读得到。")
     return 0
 
 
