@@ -92,6 +92,11 @@ def catalog(ref: str = DEFAULT_REF) -> Catalog:
     `prefix=ref` 交给 PyIceberg，最终打到 `/iceberg/v1/<ref>/...`。
     ref 必须是具名的（main / 分支名 / tag 名），不能是 hash —— 见模块开头坑 3。
     """
+    if not ref:
+        raise ValueError(
+            "ref 不能为空：读历史必须给一个具名的 branch / tag。"
+            "hash 不能当引用名（Nessie 会拒），所以别把 commit hash 传进来。"
+        )
     cfg = config()
     return load_catalog(
         "contexta",
@@ -220,8 +225,16 @@ def assign_branch(name: str, to_hash: str, expected_hash: str | None = None) -> 
     所以「只撤一张表」在这里做不到（要撤就写补偿批）。
     `expected_hash` 传当前值即可防并发互相覆盖。
     """
+    assign_ref(name, to_hash, expected_hash=expected_hash, kind="branch")
+
+
+def assign_ref(name: str, to_hash: str, expected_hash: str | None = None, kind: str = "branch") -> None:
+    """移动任意引用（branch 或 tag）。tag 一般不该动，但「同一批重试后把 tag 指到最终 commit」
+    是合法用法 —— 保持 tag 单调前进，而不是留一个指向半成品的旧 tag。"""
+    if kind not in ("branch", "tag"):
+        raise ValueError("kind 只能是 branch 或 tag")
     expected = expected_hash or current_commit(name)
-    _http("PUT", f"/v1/trees/branch/{urllib.parse.quote(name)}?expectedHash={expected}&hash={to_hash}")
+    _http("PUT", f"/v1/trees/{kind}/{urllib.parse.quote(name)}?expectedHash={expected}&hash={to_hash}")
 
 
 def delete_ref(name: str, kind: str = "branch") -> None:
