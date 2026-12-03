@@ -4,9 +4,13 @@
 # 不属于 data-platform。platform 只提供引擎（Trino 容器）和 PG 里的服务态。
 #
 # 引擎选型：**Trino 网关**，不直连 Iceberg REST。
-#   理由：infra/conf/trino/iceberg.properties 里已经钉死「Trino 是全平台唯一的写入 gateway」。
-#   如果 SQLMesh 绕过 Trino 直接写 Nessie，平台就出现了第二个写入者——回滚、权限、
-#   审计三件事全要重做一遍。所以宁可多一跳网络。
+#   措辞要准确：这不是「Trino 唯一」，而是「这一层当前走 Trino」——可改的策略。
+#   铁律只有一条：所有写入引擎必须指向同一个 Nessie catalog（见 iceberg.properties 头部）。
+#
+#   走 Trino 的收益：SQLMesh 拿到的表结构和视图能力跟人手工查的完全一致，
+#   data-model 里不用再维护一套 S3 凭据和 REST 客户端。
+#   代价：多一跳网络 + 方言锁定（下面 dialect: trino）。换 Spark 要重写 SQL，
+#   而且 state 是 gateway 级的 —— 换 gateway 会被当成新模型，全量重建。
 #
 # 环境隔离：SQLMesh 用 view 做 dev 环境（bronze__dev.doc_asset），这要求 catalog 支持 CREATE VIEW。
 #   这也是当初 iceberg.properties 里 catalog.type 必须是 rest 而不是 nessie 的原因（P0 探针验过）。

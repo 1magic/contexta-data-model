@@ -87,6 +87,16 @@ def main() -> int:
         return 3
 
     # ---------- 造数据 ----------
+    # 先清空本源的历史残留。下面「fetch 取到 5 个对象」这类断言，前提是目录里
+    # **只有本批对象**；上一轮要是中途崩了没删干净，这次就会平白多出几个。
+    # 实测踩过：另一个 DoD 抛异常留下的 4 个对象，让这里从 5 变成 9，三条断言一起红，
+    # 而报告里完全看不出是"别人留下的脏数据"。
+    # 规矩：**测试自己负责准备干净的前置状态**，别指望上一轮善后。
+    fs = fetch.client()
+    if fs.exists(spec.root):
+        fs.rm(spec.root, recursive=True)
+        print(f"  清掉历史残留：{spec.root}")
+
     print(f"① 造一批唯一对象（_verify/{stamp}/）")
     keys = make_seed.upload(spec, good=3, tag=stamp)
     print(f"  上传 {len(keys)} 个对象（3 好 + 2 坏）")
