@@ -1,0 +1,31 @@
+# 外部表声明：告诉 SQLMesh「这张表真实存在，但不由我管理」。
+#
+# 为什么必须有这个文件，而不是直接在 SQL 里写 iceberg.raw.doc_asset：
+#   1. 没有声明时 SQLMesh 不知道这张表有哪些列，无法在 plan 阶段做 schema 变更预览，
+#      也无法把血缘连到 raw —— 它会把它当黑盒。黑盒的表 = 没法做 upstream 追责。
+#   2. 列类型在这里显式写出来，等于把「两仓之间只传 catalog 表」这条边界落成契约：
+#      跨仓只穿过表名 + 列定义，不穿过任何代码。
+#
+# 谁改这里：raw_tables.py 里 RAW_TABLES 改了结构，这里必须同步改。
+#   raw_tables.py 的注释里那句话就是指着这个文件说的。
+#
+# 名字用三段式（catalog.schema.table），不依赖连接里的默认 catalog ——
+# 换网关、换默认 schema 都不会让它悄悄指错表。
+
+- name: iceberg.raw.doc_asset
+  description: 接入作业写入的原始文档资产（append-only，同一 asset_id 可能多行）
+  columns:
+    asset_id: VARCHAR
+    schema_version: VARCHAR
+    source_id: VARCHAR
+    ingest_batch_id: VARCHAR
+    object_uri: VARCHAR
+    object_sha256: VARCHAR
+    object_size_bytes: BIGINT
+    object_content_type: VARCHAR
+    title: VARCHAR
+    lang: VARCHAR
+    pii: VARCHAR
+    owner: VARCHAR
+    ingested_at: TIMESTAMP WITH TIME ZONE
+    source_updated_at: TIMESTAMP WITH TIME ZONE

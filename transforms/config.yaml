@@ -1,0 +1,42 @@
+# SQLMesh 项目 · transform 层
+#
+# 位置说明：转换层写的是 Iceberg 表，所以按「谁写数据谁负责」这条边界，它属于 data-model，
+# 不属于 data-platform。platform 只提供引擎（Trino 容器）和 PG 里的服务态。
+#
+# 引擎选型：**Trino 网关**，不直连 Iceberg REST。
+#   理由：infra/conf/trino/iceberg.properties 里已经钉死「Trino 是全平台唯一的写入 gateway」。
+#   如果 SQLMesh 绕过 Trino 直接写 Nessie，平台就出现了第二个写入者——回滚、权限、
+#   审计三件事全要重做一遍。所以宁可多一跳网络。
+#
+# 环境隔离：SQLMesh 用 view 做 dev 环境（bronze__dev.doc_asset），这要求 catalog 支持 CREATE VIEW。
+#   这也是当初 iceberg.properties 里 catalog.type 必须是 rest 而不是 nessie 的原因（P0 探针验过）。
+
+gateways:
+  trino:
+    connection:
+      type: trino
+      host: localhost
+      port: 8080
+      user: contexta
+      catalog: iceberg          # Trino 里的 catalog 名，见 conf/trino/iceberg.properties
+      http_scheme: http
+      # 注意：这里**不能**写 schema —— SQLMesh 的 Trino 连接没有这个字段。
+      # 默认 schema 由模型名决定：模型叫 bronze.doc_asset 就落在 iceberg.bronze 下。
+
+    # 状态库 = 「计算的记忆」：决定下次谁要重跑。和 Iceberg 的 snapshot（数据的记忆）不是一回事。
+    # 现在放本地 duckdb 文件，够单机跑通；要多人协作/多 worker 时必须换成 PG
+    # （那时 state_connection.type 改 postgres，DDL 权归 data-platform —— 这条留到 G2 再动）。
+    state_connection:
+      type: duckdb
+      # 文件名**不能**叫 sqlmesh.duckdb：duckdb 用文件主干当 catalog 名，
+      # 而 SQLMesh 的 state schema 也叫 sqlmesh —— 于是报
+      #   Binder Error: Ambiguous reference to catalog or schema "sqlmesh"
+      # 而且报错点在 migrate 的 rollback 里，看着像别的问题。换个名字即可。
+      database: .state/contexta.duckdb
+
+default_gateway: trino
+
+model_defaults:
+  dialect: trino
+  # 增量模型的起点。FULL 模型不看这个值，但 SQLMesh 要求配置里有 start。
+  start: 2026-11-01
