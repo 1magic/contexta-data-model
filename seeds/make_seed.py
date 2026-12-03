@@ -38,10 +38,15 @@ LAYOUT = (
 )
 
 
-def make_body(seq: int, ext: str, tag: str) -> bytes:
-    """够用的假内容：不追求格式正确，只要求「非空 + 每份不同 + 同输入同输出」。"""
+def make_body(seq: int, ext: str, tag: str, label: str = "亚太资料库") -> bytes:
+    """够用的假内容：不追求格式正确，只要求「非空 + 每份不同 + 同输入同输出」。
+
+    `label` 必须从 SourceSpec 传进来，**不能在这里写死源的名字**。
+    第一版就是写死的「亚太资料库」，结果加第二个源时，欧非源造出来的文档标题
+    还叫「亚太资料库 第 01 号文档」—— 数据看着像新的，其实还是第一个源的烙印。
+    """
     stamp = tag or "fixed"
-    title = f"亚太资料库 第 {seq:02d} 号文档（{stamp}）"
+    title = f"{label} 第 {seq:02d} 号文档（{stamp}）"
     if ext == "pdf":
         return (
             b"%PDF-1.4\n1 0 obj<</Type/Catalog>>endobj\n"
@@ -66,39 +71,56 @@ def upload(
     bad: int = 2,
     tag: str = "",
 ) -> list[str]:
-    """往 `s3://{bucket}/{prefix}/{tag}/` 上传 good+bad 份。返回 key 列表（给清理用）。"""
+    """往 `s3://{bucket}/{prefix}/{tag}/` 上传 good+bad 份。返回 key 列表（给清理用）。
+
+    元数据里的 lang / pii **从 spec.defaults 派生**，不写死。
+    写死会造成一个很难查的假象：新源明明在 YAML 里声明了 `lang: en`，
+    落进 raw 却全是 zh —— 因为 gate 是 `obj.meta.get("lang") or spec.defaults.get("lang")`，
+    对象元数据优先，defaults 永远轮不到。看起来像"defaults 没生效"，实际是造数工具
+    把自己的假设当成了源的事实。
+    """
     fs = client()
     folder = f"{spec.root}{tag + '/' if tag else ''}"
     keys: list[str] = []
+
+    # 源自己的名字，从 display_name 取第一段（"欧非资料库（假数据源…）" → "欧非资料库"）。
+    # 没有 display_name 就退回 source_id —— 总之不许再出现写死的中文名。
+    label = spec.display_name.split("（")[0].split("(")[0].strip() or spec.source_id
+
+    base_lang = spec.defaults.get("lang", "zh")
+    base_pii = spec.defaults.get("pii", "low")
+    # pii 在一个源内要有多值（下游按它分流），所以每 3 份换一个不同的：
+    # 基础值取 defaults，交替值取"另一个合法枚举"，不写死成 none。
+    alt_pii = "high" if base_pii == "none" else "none"
 
     layout = (LAYOUT * ((good // len(LAYOUT)) + 1))[:good]
     for seq, (ext, content_type) in enumerate(layout, start=1):
         key = f"{folder}{seq:02d}.{ext}"
         fs.pipe(
             key,
-            make_body(seq, ext, tag),
+            make_body(seq, ext, tag, label),
             ContentType=content_type,
             Metadata={
                 "owner": "data-platform@contexta",
                 # S3 的自定义元数据**只允许 ASCII**，中文标题必须百分号编码后再放。
                 # 这是 S3 的硬限制（boto 直接拒），不是 MinIO 的怪癖 —— 别想着绕过，
                 # 想放中文标题只有三条路：编码、放 manifest、或者从对象键派生。
-                "title": quote(f"亚太资料库 第 {seq:02d} 号文档", safe=""),
-                "lang": "zh",
-                "pii": "low" if seq % 3 else "none",
+                "title": quote(f"{label} 第 {seq:02d} 号文档", safe=""),
+                "lang": base_lang,
+                "pii": base_pii if seq % 3 else alt_pii,
             },
         )
         keys.append(key)
 
     # 坏样本 ①：非法 content_type
     bad_key = f"{folder}bad_ct.pdf"
-    fs.pipe(bad_key, make_body(99, "pdf", tag), ContentType="application/zip",
+    fs.pipe(bad_key, make_body(99, "pdf", tag, label), ContentType="application/zip",
             Metadata={"owner": "data-platform@contexta", "title": quote("坏样本：非法 content_type", safe="")})
     keys.append(bad_key)
 
     # 坏样本 ②：不声明 owner
     bad_key = f"{folder}bad_owner.md"
-    fs.pipe(bad_key, make_body(98, "md", tag), ContentType="text/markdown",
+    fs.pipe(bad_key, make_body(98, "md", tag, label), ContentType="text/markdown",
             Metadata={"title": quote("坏样本：没声明 owner", safe="")})
     keys.append(bad_key)
 

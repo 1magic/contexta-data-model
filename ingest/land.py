@@ -99,7 +99,17 @@ def append(records: list[dict], spec: SourceSpec, batch_id: str) -> LandResult:
         return LandResult(0, 0, current_commit(), None)
 
     seen = existing_sha256(spec.source_id)
-    fresh = [r for r in records if r["object"]["sha256"] not in seen]
+    # 批内也要去重：`seen` 是批前一次性算出来的，如果只做一次 filter，
+    # **同一批里**出现两个内容相同的对象（同一份文档放在两个目录，很常见）就会都落盘。
+    # 实测踩过：同批两路径同内容 → raw 落 2 行同 (source_id, sha256)，
+    # 当时是 m2 的「指纹数 == 行数」断言把它抓出来的。
+    fresh = []
+    for r in records:
+        sha = r["object"]["sha256"]
+        if sha in seen:
+            continue
+        seen.add(sha)
+        fresh.append(r)
     duplicated = len(records) - len(fresh)
     if not fresh:
         return LandResult(0, duplicated, current_commit(), None)

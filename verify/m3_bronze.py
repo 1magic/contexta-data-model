@@ -2,10 +2,14 @@
 
 「SQLMesh 跑成功了」不算成立。真正要证的是五件事：
   ① bronze 对外是个稳定的名字（视图），不是一串带版本号的物理表；
-  ② 口径对：transform 之后，bronze 的 asset_id 集合 == raw 的 distinct asset_id；
-  ③ bronze 里一个 asset 只有一行；
-  ④ **去重真的在工作**：raw 里同一个 asset_id 出现两次，bronze 只剩一行；
+  ② 口径对：transform 之后，bronze 的 (源, asset) 集合 == raw 的 distinct (源, asset)；
+  ③ bronze 里一个 (源, asset) 只有一行；
+  ④ **同内容去重真的在工作**：同一批里同内容出现两次，raw 只落一行；
   ⑤ 状态库真的在记事：没有改动的第二次 apply 不该动 Nessie 一个 commit。
+
+口径为什么带源：asset_id 是**内容指纹**，两个源提供同一份文件时会算出同一个 id ——
+契约就这么定的。所以 bucket 必须带 source_id，否则「两个源』会被当成「重复』合并掉，
+那是 m6 单独在验的 bug，不是这里的去重。
 
 注意 ② 前面那句「transform 之后」不是废话：bronze 是 FULL 模型、raw 是 EXTERNAL 表，
 SQLMesh 看不见 raw 的内容变化。**数据进了 raw 而没人触发 transform，bronze 就是旧的** ——
@@ -57,9 +61,13 @@ BRONZE = "iceberg.bronze.doc_asset"
 RAW = "iceberg.raw.doc_asset"
 PHYSICAL_SCHEMA = "sqlmesh__bronze"
 
-# 两个源共用同一份内容 = 同一个 asset_id 进 raw 两次。这就是去重的体检样本。
-DUP_SOURCE_A = "seed_verify"
-DUP_SOURCE_B = "seed_s3_apac"
+# 去重的体检样本：**同一个源里**，同一份内容出现在两个不同路径。
+# 用同一个源而不是两个源，是因为这两件事完全不同：
+#   · 同源同内容 → 就是同一份资产，bronze 该合并成一行（本条验这个）
+#   · 跨源同内容 → 两个源各自提供了一份，bronze 绝不许合并（m6 验那个）
+# 早先这里用的是「两个源各塞一份」，断言的却也是「只剩一行」—— 那条断言本身在鼓励
+# 跨源合并，而跨源合并是 bug（后接入的源会把先接入的顶掉，见 bronze 模型里的说明）。
+DUP_SOURCE = "seed_verify"
 
 results: list[tuple[str, bool, str]] = []
 
@@ -117,17 +125,21 @@ def apply_sqlmesh(restate: bool = False) -> tuple[int, str]:
     return p.returncode, (p.stdout + p.stderr)
 
 
-def upload_same_body(specs: list[Any], stamp: str) -> list[str]:
-    """往两个源各塞一份**字节完全相同**的对象，返回 key（给清理用）。
+def upload_same_body(spec: Any, stamp: str) -> list[str]:
+    """往**同一个源的同一批里**塞两份字节完全相同、但路径不同的对象，返回 key（给清理用）。
+
+    为什么能落两行：`land.append` 的 `seen` 是批前一次性算出来的，批内不增量更新，
+    所以同一批里两个同 sha 的对象都会被放行 —— 这正是我们要的样本，
+    否则 bronze 的 ROW_NUMBER 去重根本没机会表现（第二批就会被 land 的幂等拦住）。
 
     内容里拌时间戳，保证每次 verify 造出来的是新 asset_id，断言始终盯着「本次新造的」，
     不会因为历史上已经有一条同 id 的记录而假通过。
     """
     fs = fetch.client()
-    body = f"# 跨源同内容探针 {stamp}\n\n用于证明 bronze 按 asset_id 去重。\n".encode()
+    body = f"# 同源同内容探针 {stamp}\n\n用于证明 bronze 按 (source_id, asset_id) 去重。\n".encode()
     keys: list[str] = []
-    for spec in specs:
-        key = f"{spec.root}{stamp}/dup.md"
+    for slot in ("a", "b"):
+        key = f"{spec.root}{stamp}/{slot}/dup.md"
         fs.pipe(
             key,
             body,
@@ -218,37 +230,46 @@ def main() -> int:
     )
 
     # ---------- ② 口径 ----------
-    print("\n③ 口径：bronze 的 asset 集合 == raw 的 distinct asset 集合")
+    # 口径的维度是 (source_id, asset_id)，不是单 asset_id —— asset_id 是内容指纹，
+    # 两个源提供同一份文件时会撞成同一个值（契约就是这么定的），用单 asset_id 当口径
+    # 等于默认「跨源应该合并」，而那正是要防的 bug。
+    print("\n③ 口径：bronze 的 asset 集合 == raw 的 distinct (源, asset) 集合")
     got = scalar(f"SELECT count(*) FROM {BRONZE}")
-    want = scalar(f"SELECT count(DISTINCT asset_id) FROM {RAW}")
-    check("行数等于 raw 里不同 asset_id 的个数", got == want, f"bronze={got} raw_distinct={want}")
+    want = scalar(f"SELECT count(*) FROM (SELECT DISTINCT source_id, asset_id FROM {RAW})")
+    check(
+        "行数等于 raw 里不同 (source_id, asset_id) 的个数",
+        got == want,
+        f"bronze={got} raw_distinct={want}",
+    )
 
     missing = scalar(
-        f"SELECT count(*) FROM (SELECT DISTINCT asset_id FROM {RAW} "
-        f"EXCEPT SELECT asset_id FROM {BRONZE})"
+        f"SELECT count(*) FROM (SELECT DISTINCT source_id, asset_id FROM {RAW} "
+        f"EXCEPT SELECT source_id, asset_id FROM {BRONZE})"
     )
-    check("raw 里的每个 asset 都在 bronze 里（不是只对齐了个数）", missing == "0", f"缺 {missing} 个")
+    check("raw 里的每个 (源, asset) 都在 bronze 里（不是只对齐了个数）", missing == "0", f"缺 {missing} 个")
 
     # ---------- ③ 唯一性 ----------
-    print("\n④ bronze 里一个 asset 只有一行")
-    dup = scalar(f"SELECT count(*) - count(DISTINCT asset_id) FROM {BRONZE}")
-    check("无重复 asset_id", dup == "0", f"重复 {dup} 行" if dup != "0" else "")
+    print("\n④ bronze 里一个 (源, asset) 只有一行")
+    dup = scalar(
+        f"SELECT count(*) FROM (SELECT source_id, asset_id FROM {BRONZE} "
+        f"GROUP BY source_id, asset_id HAVING count(*) > 1)"
+    )
+    check("无重复 (source_id, asset_id)", dup == "0", f"重复 {dup} 组" if dup != "0" else "")
 
-    # ---------- ④ 去重真的在工作（造跨源同内容） ----------
-    print("\n⑤ 去重真的在工作：同内容进两个源")
+    # ---------- ④ 同内容去重（同一批、两路径、同字节） ----------
+    print("\n⑤ 同内容去重：同一份内容在同一批里出现两次")
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S")
     batch = datetime.now(timezone.utc).strftime("batch_%Y%m%dT%H%MZ")
-    spec_a, spec_b = registry.load(DUP_SOURCE_A), registry.load(DUP_SOURCE_B)
+    spec = registry.load(DUP_SOURCE)
     keys: list[str] = []
     try:
-        keys = upload_same_body([spec_a, spec_b], stamp)
-        print(f"  两个源各塞一份同字节对象（{stamp}）")
+        keys = upload_same_body(spec, stamp)
+        print(f"  {DUP_SOURCE} 里塞了两份同字节对象（{stamp}/a 与 {stamp}/b）")
 
-        for spec in (spec_a, spec_b):
-            code = runner.run(spec.source_id, batch_id=batch, ignore_cursor=True)
-            if code != 0:
-                print(f"  [FATAL] {spec.source_id} 接入失败，退出码 {code}")
-                return 5
+        code = runner.run(spec.source_id, batch_id=batch, ignore_cursor=True)
+        if code != 0:
+            print(f"  [FATAL] {spec.source_id} 接入失败，退出码 {code}")
+            return 5
 
         hash_before = current_commit()
         rc, out = apply_sqlmesh(restate=True)
@@ -265,24 +286,28 @@ def main() -> int:
         if not target:
             check("能在 raw 里定位到刚造的那份内容", False, "查不到，说明接入没落盘")
         else:
-            raw_rows = scalar(f"SELECT count(*) FROM {RAW} WHERE asset_id = '{target}'")
-            raw_srcs = scalar(f"SELECT count(DISTINCT source_id) FROM {RAW} WHERE asset_id = '{target}'")
+            raw_rows = scalar(
+                f"SELECT count(*) FROM {RAW} "
+                f"WHERE source_id = '{DUP_SOURCE}' AND asset_id = '{target}'"
+            )
+            raw_uris = scalar(
+                f"SELECT count(DISTINCT object_uri) FROM {RAW} "
+                f"WHERE source_id = '{DUP_SOURCE}' AND asset_id = '{target}'"
+            )
+            # 这条断言曾经断的是「raw 落 2 行、bronze 合并成 1 行」—— 那时候 land 的
+            # `seen` 只在批前算一次，批内不更新，所以同批两份同内容会都落盘。
+            # 那是 land 的漏，不是 bronze 该兜的事：raw 应该一开始就只有一行。
+            # 现在 land 补了批内去重，这条断言也跟着改成验「raw 只有一行」。
             check(
-                "raw 里同一个 asset_id 出现了两次、来自两个源（样本造对了）",
-                raw_rows == "2" and raw_srcs == "2",
-                f"raw 行数={raw_rows} 源数={raw_srcs}",
+                "raw 里只落了一行（同一批里同内容去重生效）",
+                raw_rows == "1" and raw_uris == "1",
+                f"raw 行数={raw_rows} 不同 uri={raw_uris}；若为 2，说明 land 的 seen 没在批内更新",
             )
-            b_rows = scalar(f"SELECT count(*) FROM {BRONZE} WHERE asset_id = '{target}'")
-            check("bronze 里只剩一行（去重生效）", b_rows == "1", f"实际 {b_rows} 行")
-            latest = scalar(
-                f"SELECT max(ingested_at) FROM {RAW} WHERE asset_id = '{target}'"
+            b_rows = scalar(
+                f"SELECT count(*) FROM {BRONZE} "
+                f"WHERE source_id = '{DUP_SOURCE}' AND asset_id = '{target}'"
             )
-            b_time = scalar(f"SELECT ingested_at FROM {BRONZE} WHERE asset_id = '{target}'")
-            check(
-                "留下的那行是最近一次接入的（按 ingested_at 取最新）",
-                b_time is not None and latest is not None and b_time == latest,
-                f"bronze={b_time} raw_max={latest}",
-            )
+            check("bronze 里也是一行（上游已去重，不该产生副本）", b_rows == "1", f"实际 {b_rows} 行")
         check(
             "这次 apply 推进了 Nessie 的 main（bronze 写入真的落库了）",
             hash_before != hash_after,
