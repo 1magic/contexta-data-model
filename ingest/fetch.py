@@ -110,6 +110,21 @@ def discover(spec: SourceSpec, since: datetime | None = None) -> list[FetchedObj
     return found
 
 
+def read_bytes(obj: FetchedObject) -> bytes:
+    """读对象正文。**只有契约需要报文内容时才用**。
+
+    文档契约不需要：它靠 S3 元数据 + 对象头就能拼出八件套，正文是解析层的事。
+    事件契约需要：事件本体（工单号、事件类型、发生时间）就在正文 JSON 里。
+    这就是「换一张表 = 换一套报文」的具体含义 —— 连「要不要读正文」都不一样。
+
+    路径用 `obj.uri` 而不是 `obj.key`：**key 里没有桶名**（discover 里把桶剥掉了），
+    拿 key 去 open 会打到不存在的桶，MinIO 回一个 `[Errno 22] Bad Request` ——
+    报错信息完全不提桶，会让人以为是权限或网络问题。
+    """
+    with client().open(obj.uri.removeprefix("s3://"), "rb") as fh:
+        return fh.read()
+
+
 def main(argv: list[str]) -> int:
     from ingest.registry import load
 

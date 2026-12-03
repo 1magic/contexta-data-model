@@ -29,3 +29,23 @@
     owner: VARCHAR
     ingested_at: TIMESTAMP WITH TIME ZONE
     source_updated_at: TIMESTAMP WITH TIME ZONE
+
+# 第二张外部表。**加一张表 = 在这里多一段 + 一个 bronze 模型**，不是改 SQLMesh 配置。
+# 注意 payload 是 VARCHAR 不是 JSON：raw 层存的是契约拍平后的字符串，
+# 想按里面的字段查，用 json_extract(payload, '$.status') —— 解包发生在查询侧。
+- name: iceberg.raw.ticket_event
+  description: 接入作业写入的工单事件流（append-only，同一工单多行，按事件时间分区）
+  columns:
+    event_id: VARCHAR
+    schema_version: VARCHAR
+    source_id: VARCHAR
+    ingest_batch_id: VARCHAR
+    ticket_id: VARCHAR
+    event_type: VARCHAR
+    tenant_id: VARCHAR
+    priority: VARCHAR
+    payload: VARCHAR
+    occurred_at: TIMESTAMP WITH TIME ZONE
+    ingested_at: TIMESTAMP WITH TIME ZONE
+    pii: VARCHAR
+    owner: VARCHAR

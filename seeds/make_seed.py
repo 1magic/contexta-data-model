@@ -1,13 +1,19 @@
-"""造假数据源：把 N 份文档塞进 landing 桶，当作"外部源"。
+"""造假数据源：把 N 份对象塞进 landing 桶，当作"外部源"。
 
 为什么要有它：
     接入作业不能拿真源来开发 —— 真源会变、会限流、会要凭证，而且出问题分不清是我们的
     bug 还是源的问题。所以先有一个我们完全控制的假源：内容、元数据、坏样本都是已知的。
 
-刻意做坏的两份（不是意外，是设计）：
-    ① 一份对象声明 `Content-Type: application/zip` —— 契约的 enum 里没有它。
-    ② 一份不声明 owner —— 归属必须源侧逐个声明，没声明就是坏数据，不许有"猜"的余地。
-    这两份必须在 gate 阶段被拦下，落进 gov.contract_violation。它们就是门禁的体检样本。
+**按契约分发**：`upload()` 看源声明的是哪个契约，决定造「文档」还是「事件」。
+    这不是偷懒的 if，是事实：两种契约的对象长得完全不一样（PDF/HTML vs JSON 事件），
+    连"坏样本"的定义都不一样（非法 content_type vs 非法 event_type）。
+    对外保持同一个入口，是因为调用方（m2/m3/m4 的 DoD）只关心「给这个源造一批新对象」。
+
+刻意做坏的样本（不是意外，是设计）：
+  文档源 ① 一份对象声明 `Content-Type: application/zip` —— 契约的 enum 里没有它。
+        ② 一份不声明 owner —— 归属必须源侧逐个声明，没声明就是坏数据。
+  事件源 ① 一份没有 tenant_id；② 一份 event_type 不在白名单；
+        ③ 一份根本不是 JSON —— 这条验的是「坏正文只坏一条，不炸整批」。
 
 内容确定性：
     同样的 (序号, 扩展名, tag) 生成同样的字节 → sha256 稳定 → 重跑造数不会造出"新数据"，
@@ -16,13 +22,16 @@
 用法：
     python -m seeds.make_seed                      # 造 seed_s3_apac 的 20 份
     python -m seeds.make_seed --source seed_verify --tag 20261203T1200
+    python -m seeds.make_seed --source seed_ticket_apac --good 5
 """
 
 from __future__ import annotations
 
 import argparse
+import hashlib
+import json
 import sys
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from urllib.parse import quote
 
 from ingest.fetch import client
@@ -36,6 +45,11 @@ LAYOUT = (
     + [("md", "text/markdown")] * 3
     + [("docx", "application/vnd.openxmlformats-officedocument.wordprocessingml.document")] * 2
 )
+
+# 事件源的固定排布：五张工单 × 五种事件类型，够覆盖枚举全值。
+TICKET_IDS = [f"TCK-{n}" for n in range(104271, 104276)]
+EVENT_TYPES = ["ticket_created", "ticket_updated", "comment_added", "ticket_updated", "ticket_closed"]
+PRIORITIES = ["p2", "p3", "p1", "p2", "p4"]
 
 
 def make_body(seq: int, ext: str, tag: str, label: str = "亚太资料库") -> bytes:
@@ -64,7 +78,17 @@ def make_body(seq: int, ext: str, tag: str, label: str = "亚太资料库") -> b
     return f"PK\x03\x04 contexta seed {stamp} #{seq:02d} {title}\n".encode("utf-8", "ignore")
 
 
-def upload(
+def upload(spec: SourceSpec, *, good: int = 18, bad: int = 2, tag: str = "") -> list[str]:
+    """按源声明的契约造一批对象，返回 key 列表（给清理用）。
+
+    对调用方保持一个入口：DoD 脚本只关心「给这个源造一批新的」，不关心是文档还是事件。
+    """
+    if spec.contract_name == "ticket_event":
+        return upload_events(spec, good=good, bad=bad, tag=tag)
+    return upload_docs(spec, good=good, bad=bad, tag=tag)
+
+
+def upload_docs(
     spec: SourceSpec,
     *,
     good: int = 18,
@@ -129,6 +153,103 @@ def upload(
     return keys
 
 
+def make_event(seq: int, tag: str, tenant: str) -> dict:
+    """一条事件的业务本体。**事件身份只由三个字段决定**：
+
+        (ticket_id, event_type, occurred_at)  →  event_id
+
+    于是 tag 必须满足两条互相拉扯的要求：
+
+      · 换 tag 要产生**新事件**（否则 DoD 每轮都在重跑同一批，测不出「有没有落」）
+      · 同 tag 要产生**同一批事件**（否则「重跑造数 + 重跑接入」不是幂等演练）
+
+    做法：tag 参与发生时间的偏移（整批一起平移），而不是随 seq 乱变。
+    同一 tag → 同一组时间戳 → 同一组 event_id；换 tag → 整批变成另一组事件。
+    """
+    idx = seq % len(TICKET_IDS)
+    # tag 决定整批的整体平移量（分钟）。没有 tag 就是基准日，造出来的数据永远一样。
+    shift = int(hashlib.sha256(tag.encode()).hexdigest()[:6], 16) % 100_000 if tag else 0
+    return {
+        "ticket_id": TICKET_IDS[idx],
+        "event_type": EVENT_TYPES[idx],
+        "tenant_id": tenant,
+        "priority": PRIORITIES[idx],
+        "payload": {
+            "status": "resolved" if EVENT_TYPES[idx] == "ticket_closed" else "open",
+            "assignee": f"E{10000 + idx}",
+            "note": f"seed {tag or 'fixed'} #{seq:02d}",
+        },
+        "occurred_at": (datetime(2026, 12, 2, 8, 0, tzinfo=timezone.utc)
+                        + timedelta(minutes=shift + seq)).strftime("%Y-%m-%dT%H:%M:%SZ"),
+    }
+
+
+def upload_events(
+    spec: SourceSpec,
+    *,
+    good: int = 5,
+    bad: int = 3,
+    tag: str = "",
+    reexport: bool = False,
+) -> list[str]:
+    """造一批 JSON 事件对象。返回 key 列表（给清理用）。
+
+    `reexport=True` 造的是**同一批事件被上游重新导出**的模样：业务字段一字不差，
+    但字节不同（缩进不同 + 多一个导出侧的信封字段）。
+    这是事件表最关键的一条验具 —— 内容指纹会变、event_id 不会变，
+    所以「按 event_id 判重」的接入应该落 0 行；「按 sha 判重」的会落 N 行。
+
+    为什么信封里可以多字段而契约不必扩：契约校验的是**翻译后的报文**，不是源侧原文。
+    翻译器（gate._build_ticket_event）只取它认识的键，多余字段进不了湖仓 ——
+    这既是隔离，也是「源头随便加字段不会把下游带崩」的保证。
+    """
+    fs = client()
+    folder = f"{spec.root}{tag + '/' if tag else ''}"
+    # 租户从源 YAML 的 defaults 取（不写死 apac）：换一个源就该换一个租户，
+    # 写死会让「跨租户」这条约束永远测不到。
+    tenant = spec.defaults.get("tenant", "apac")
+    keys: list[str] = []
+
+    for seq in range(1, good + 1):
+        body = make_event(seq, tag, tenant)
+        key = f"{folder}evt_{seq:02d}.json"
+        if reexport:
+            # 同一个事件、不同字节：缩进变了 + 上游多给了一个导出信封字段。
+            # 注意**不加外壳**（不是 {"event": {...}}）：那属于"换了报文形状"，
+            # 该在翻译器里处理，不该偷偷混进这条演示里。这里只变字节，不变语义。
+            doc = dict(body)
+            doc["exported_by"] = "s3-batch-export/2.1"
+            payload = json.dumps(doc, ensure_ascii=False, indent=2).encode()
+        else:
+            payload = json.dumps(body, ensure_ascii=False, separators=(",", ":")).encode()
+        fs.pipe(key, payload, ContentType="application/json",
+                Metadata={"owner": "support-platform@contexta"})
+        keys.append(key)
+
+    # 坏样本 ①：缺 tenant_id（必填）
+    b = make_event(11, tag, tenant)
+    b.pop("tenant_id")
+    fs.pipe(f"{folder}bad_tenant.json", json.dumps(b, ensure_ascii=False).encode(),
+            ContentType="application/json", Metadata={"owner": "support-platform@contexta"})
+    keys.append(f"{folder}bad_tenant.json")
+
+    # 坏样本 ②：event_type 不在白名单
+    b = make_event(12, tag, tenant)
+    b["event_type"] = "ticket_reopened"
+    fs.pipe(f"{folder}bad_event_type.json", json.dumps(b, ensure_ascii=False).encode(),
+            ContentType="application/json", Metadata={"owner": "support-platform@contexta"})
+    keys.append(f"{folder}bad_event_type.json")
+
+    # 坏样本 ③：正文根本不是 JSON —— 验的是「坏一条不炸一批」
+    fs.pipe(f"{folder}bad_json.json", b"{not json at all", ContentType="application/json",
+            Metadata={"owner": "support-platform@contexta"})
+    keys.append(f"{folder}bad_json.json")
+
+    if bad != 3:
+        print(f"  [warn] 事件源固定 3 份坏样本，请求的 bad={bad} 已忽略")
+    return keys
+
+
 def delete(spec: SourceSpec, keys: list[str]) -> int:
     fs = client()
     for key in keys:
@@ -150,7 +271,10 @@ def main(argv: list[str]) -> int:
     spec = load(args.source)
     keys = upload(spec, good=args.good, bad=args.bad, tag=args.tag)
     print(f"已造 {len(keys)} 个对象 → s3://{spec.root}{args.tag + '/' if args.tag else ''}")
-    print(f"  好数据 {args.good} 份；坏样本 2 份（非法 content_type / 缺 owner）")
+    if spec.contract_name == "ticket_event":
+        print(f"  好事件 {args.good} 条；坏样本 3 条（缺 tenant / 非法 event_type / 正文不是 JSON）")
+    else:
+        print(f"  好数据 {args.good} 份；坏样本 2 份（非法 content_type / 缺 owner）")
     print(f"  时间 {datetime.now(timezone.utc):%Y-%m-%dT%H:%M:%SZ}")
     return 0
 

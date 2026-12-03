@@ -131,37 +131,51 @@ def main() -> int:
 
     spec = RAW_TABLES["doc_asset"]
 
-    # ---------- ① 结构 ----------
-    print("① raw.doc_asset 结构")
-    try:
-        real = load_table((NAMESPACE, "doc_asset"))
-    except Exception as e:  # noqa: BLE001
-        print(f"  [FATAL] 表不存在：{str(e)[:200]}")
-        print("        先跑 `make raw`（python -m lakehouse.raw_tables ensure）。")
-        return 4
+    # ---------- ① 结构（**遍历所有表**，不是只看 doc_asset） ----------
+    # 为什么改成循环：这里原来只验 doc_asset。加第二张表之后，那段断言对
+    # raw.ticket_event 一个字都没说 —— 一个「建表成功但分区轴错了」的表能全身而退。
+    # 结构断言必须由定义驱动：RAW_TABLES 里有几张，这里就验几张。
+    print(f"① raw 层结构（{len(RAW_TABLES)} 张表）")
+    for name, definition in RAW_TABLES.items():
+        print(f"\n  · raw.{name}  ← 契约 {definition.contract}")
+        try:
+            real = load_table((NAMESPACE, name))
+        except Exception as e:  # noqa: BLE001
+            print(f"  [FATAL] 表不存在：{str(e)[:200]}")
+            print("        先跑 `make raw`（python -m lakehouse.raw_tables ensure）。")
+            return 4
 
-    got_fields = {f.name for f in real.schema().fields}
-    want_fields = {f.name for f in spec.schema.fields}
-    check(
-        "字段集合与定义一致",
-        got_fields == want_fields,
-        f"多了 {sorted(got_fields - want_fields)} 少了 {sorted(want_fields - got_fields)}"
-        if got_fields != want_fields
-        else f"{len(got_fields)} 个字段",
-    )
-    required_now = {f.name for f in real.schema().fields if f.required}
-    required_def = {f.name for f in spec.schema.fields if f.required}
-    check("必填列与定义一致", required_now == required_def, f"{len(required_now)} 个必填")
+        got_fields = {f.name for f in real.schema().fields}
+        want_fields = {f.name for f in definition.schema.fields}
+        check(
+            f"{name}：字段集合与定义一致",
+            got_fields == want_fields,
+            f"多了 {sorted(got_fields - want_fields)} 少了 {sorted(want_fields - got_fields)}"
+            if got_fields != want_fields
+            else f"{len(got_fields)} 个字段",
+        )
+        required_now = {f.name for f in real.schema().fields if f.required}
+        required_def = {f.name for f in definition.schema.fields if f.required}
+        check(f"{name}：必填列与定义一致", required_now == required_def,
+              f"{len(required_now)} 个必填")
 
-    part = real.spec()
-    part_desc = ", ".join(f"{p.name}:{p.transform}" for p in part.fields)
-    check(
-        "分区键 = days(ingested_at)",
-        len(part.fields) == 1
-        and part.fields[0].name == "ingested_day"
-        and str(part.fields[0].transform) == "day",
-        part_desc,
-    )
+        part = real.spec()
+        want_part = definition.spec
+        part_desc = ", ".join(f"{p.name}:{p.transform}" for p in part.fields)
+        check(
+            f"{name}：分区键与定义一致（{want_part.fields[0].name}）",
+            len(part.fields) == len(want_part.fields)
+            and all(
+                got.name == want.name and str(got.transform) == str(want.transform)
+                for got, want in zip(part.fields, want_part.fields)
+            ),
+            f"实际 {part_desc}",
+        )
+        check(
+            f"{name}：幂等键已声明（land 靠它判重）",
+            bool(definition.dedupe_key),
+            f"dedupe_key = {definition.dedupe_key}",
+        )
     print()
 
     # ---------- ② 写入 + 造出两个版本（在 verify 表上做） ----------
