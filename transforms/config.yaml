@@ -28,15 +28,36 @@ gateways:
       # 默认 schema 由模型名决定：模型叫 bronze.doc_asset 就落在 iceberg.bronze 下。
 
     # 状态库 = 「计算的记忆」：决定下次谁要重跑。和 Iceberg 的 snapshot（数据的记忆）不是一回事。
-    # 现在放本地 duckdb 文件，够单机跑通；要多人协作/多 worker 时必须换成 PG
-    # （那时 state_connection.type 改 postgres，DDL 权归 data-platform —— 这条留到 G2 再动）。
+    # 现在放 PG 的独立库 sqlmesh（库与角色由 data-platform/infra/conf/pg/pg-init.sql 建）。
+    #
+    # 为什么从 duckdb 文件换过来：duckdb 是**单文件单进程**。它只能证明「一台机器、一个进程」跑得通，
+    #   而 state 的本质是**共享记忆** —— CLI 跑一次 plan、编排层跑一次 plan、以后还有 scheduler，
+    #   三者必须看见同一份记忆。放文件里这件事永远只能靠「别同时跑」来回避。
+    #   附带好处：state 和服务态都在 PG 里，备份/恢复/看「上次谁重跑了什么」用同一套工具。
+    #
+    # 为什么是独立**库**而不是 contexta 库里的一个 schema：见 pg-init.sql 的注释，一句话是
+    #   「边界靠连不上，不靠记得别给」+「state 可以整库丢掉重建」（这次就丢过两次）。
+    #
+    # 代价（不藏着）：
+    #   · 多一个依赖 psycopg2 —— SQLMesh 的 postgres 适配器要的是 psycopg**2**，
+    #     而我们自己的代码用的是 psycopg3，两个驱动并存。缺了会在加载配置时就报
+    #     "Failed to import the 'postgres' engine library"。
+    #   · 本地强依赖 PG 起着。以前 duckdb 时代 `make plan` 只要求 Trino 通；现在 PG 不通连计划都出不来。
+    #     这是换来的：记忆的可用性本来就该和业务库同级。
     state_connection:
-      type: duckdb
-      # 文件名**不能**叫 sqlmesh.duckdb：duckdb 用文件主干当 catalog 名，
-      # 而 SQLMesh 的 state schema 也叫 sqlmesh —— 于是报
-      #   Binder Error: Ambiguous reference to catalog or schema "sqlmesh"
-      # 而且报错点在 migrate 的 rollback 里，看着像别的问题。换个名字即可。
-      database: .state/contexta.duckdb
+      type: postgres
+      host: localhost
+      port: 5432
+      user: contexta_sqlmesh
+      database: sqlmesh
+      # 开发默认值，写在这里是为了让裸 `sqlmesh` 命令也能跑（不用先 source .env）。
+      # 生产覆盖方式：环境变量 SQLMESH__GATEWAYS__TRINO__STATE_CONNECTION__PASSWORD
+      # （SQLMesh 的约定是 SQLMESH__ 前缀 + 配置路径，双下划线分隔；env 覆盖 yaml）。
+      password: contexta_sqlmesh_dev
+
+    # state 落在 sqlmesh 库的哪个 schema。不写就是默认值 `sqlmesh`，
+    # 那样限定名会变成 sqlmesh.sqlmesh._versions（库名和 schema 名重了，读起来别扭）。
+    state_schema: state
 
 default_gateway: trino
 
