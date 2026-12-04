@@ -92,8 +92,8 @@ m9 的断言和产品改动同时发生，那会让人分不清「断言不严�
 | 4 | `gov.pii_policy` | level, action, role_matrix, retention | upsert | M1 | ⬜ 待建 |
 | 5 | `gov.tenant_policy` | tenant_id, role_matrix, retention | upsert | M1 | ⬜ 待建 |
 | 6 | `idx.chunk_embedding` | chunk_id, index_release_id, embedding_model, vec vector(1024) | append + 版本列 | M3 | ⬜ 待建 |
-| 7 | `idx.chunk_lexical` | chunk_id, text, text_bigm, normalized_idents, index_release_id | append + GIN | M3 | ⬜ 待建 |
-| 8 | `idx.index_release` | index_release_id, data_release_id, embedding_model, chunk_count, state | append | M3 | ⬜ 待建 |
+| 7 | `idx.chunk_lexical` | chunk_id, text, text_bigm, normalized_idents, index_release_id | append + GIN | M3 | ✅ 已落地（**P1 先做**；去 text_bigm、加 4 个定位列，见 ADR 0003-D2/D4） |
+| 8 | `idx.index_release` | index_release_id, data_release_id, embedding_model, chunk_count, state | append | M3 | ✅ 已落地（`ready` 全库唯一，见 ADR 0003-D3） |
 | 9 | `ops.release_manifest` | release_id, digest, components(jsonb), data_snapshot_id, stages | append（不可变） | M4 | ⬜ 待建 |
 | 10 | `ops.release_pointer` | env, release_id, updated_by | upsert（原子切换） | M4 | ⬜ 待建 |
 | 11 | `ops.audit_event` | event_id, actor, role, action, object, evidence_refs, release_id, trace_id | append | M4 | ⬜ 待建 |
@@ -119,7 +119,7 @@ schema 里。**不是我们设计的表，是工具托管的**——别手改、
 | 侧 | 计划 | 已落地 | 待建 |
 |---|---|---|---|
 | Iceberg | 9 | 7（+ 1 计划外） | 2 |
-| PG | 12 | 3（+ 2 计划外） | 9 |
+| PG | 12 | 5（+ 2 计划外） | 7 |
 
 **按落地里程碑拆：**
 
@@ -127,13 +127,15 @@ schema 里。**不是我们设计的表，是工具托管的**——别手改、
 |---|---|---|
 | M1（P0 地基） | raw×2 + ops/gov×5 | 5/7 |
 | M2（P1 薄切） | bronze×2 + silver_ticket_fact + gold×1 | 3/4 |
-| M3（P2 加深） | section + chunk + anchor + idx×3 | 2/6 |
+| M3（P2 加深） | section + chunk + anchor + idx×3 | 4/6 |
 | M4（P3 发布） | ops×4 | 0/4 |
 
-**合计 10/21。**
+**合计 12/21。**
 
-一句话读法：**地基基本齐了，越往后越空。** 这不是问题——M3 那 6 张本来就要等 P2
-（索引三张等检索，section 等标题树）。
+一句话读法：**地基基本齐了，越往后越空。** M3 那 6 张里现在只剩两张欠着：
+`chunk_embedding` 等 P2 的向量，`knowledge_section` 等 P2 的标题树。
+词法索引两张提前做了 —— 计划把它们排在 M3，但检索链路是 P1 的门，形态定下来之后
+先做不会返工（批次记账那套向量那一路要复用）。
 
 真正的欠账只有一处，而且已经在 2026-12-04 处理掉：`evidence_anchor` 已从 chunk 里拆出来。
 它排在索引和 RAG 骨架之前做的理由只有一个 —— **上层一旦建在「锚点内联」的窄版形态上，
