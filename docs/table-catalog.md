@@ -79,10 +79,11 @@ m9 的断言和产品改动同时发生，那会让人分不清「断言不严�
 
 ---
 
-## 二、PG 侧（服务态，可重建，12 张）
+## 二、PG 侧（服务态，可重建：计划 12 张 + 计划外 1 张）
 
 计划 §4.3 标题写「11 张」，但清单逐行点名的实际是 12 张
 （`pii_policy` 与 `tenant_policy` 被合写在了一行）。本文件按 12 张定稿，见 ADR 0001-D3。
+第 13 行是计划外的，见 ADR 0004。
 
 | # | 表 | 关键列 | 写模式 | 落地 | 状态 |
 |---|---|---|---|---|---|
@@ -98,13 +99,23 @@ m9 的断言和产品改动同时发生，那会让人分不清「断言不严�
 | 10 | `ops.release_pointer` | env, release_id, updated_by | upsert（原子切换） | M4 | ⬜ 待建 |
 | 11 | `ops.audit_event` | event_id, actor, role, action, object, evidence_refs, release_id, trace_id | append | M4 | ⬜ 待建 |
 | 12 | `ops.hitl_task` | task_id, action, payload, trigger_reason, status, approved_by | upsert | M4 | ⬜ 待建 |
+| 13 | `ops.idempotency_key` | key(PK), scope, request_hash, status, response | upsert（抢-执行-回填） | P1（计划外） | ✅ 已落地（ADR 0004） |
 
-### 计划外的第 13 张：`mig.schema_migration`
+### 计划外的第 13 张：`ops.idempotency_key`（B9 要求，清单漏了）
+
+计划 §6.6 的 B9 明文要求「`idempotency_key` 落库」，但 §4.3 的 12 张表里没有它的位置。
+落到 `ops.idempotency_key`，理由见 ADR 0004：幂等是**唯一约束**问题，不是日志问题 ——
+用 append 的 `ops.audit_event` 查重，唯一性只在代码里成立，并发下必穿帮。
+
+这是**计划自身的缺口**，不是「顺手加一张表」：能力是计划点名的，落点计划没给。
+所以补的动作仍然走契约流程（先改清单 → 再写迁移 → 再补 verify）。
+
+### 计划外的第 14 张：`mig.schema_migration`
 
 迁移自己的元表（version / checksum / applied_at）。计划不会列它，因为没有迁移机制
 就没有「迁移」这件事本身。它必须在，但**谁都不许业务代码读它**。
 
-### 计划外的第 14 个 schema：`sqlmesh`
+### 计划外的第 15 项：`sqlmesh` schema（工具托管）
 
 SQLMesh 的 state（模型指纹、快照、已执行区间、audits 历史）存在 PG 的 `sqlmesh`
 schema 里。**不是我们设计的表，是工具托管的**——别手改、别写迁移，只做备份。
@@ -119,7 +130,7 @@ schema 里。**不是我们设计的表，是工具托管的**——别手改、
 | 侧 | 计划 | 已落地 | 待建 |
 |---|---|---|---|
 | Iceberg | 9 | 7（+ 1 计划外） | 2 |
-| PG | 12 | 5（+ 2 计划外） | 7 |
+| PG | 12 | 6（+ 2 计划外） | 6 |
 
 **按落地里程碑拆：**
 
@@ -130,7 +141,7 @@ schema 里。**不是我们设计的表，是工具托管的**——别手改、
 | M3（P2 加深） | section + chunk + anchor + idx×3 | 4/6 |
 | M4（P3 发布） | ops×4 | 0/4 |
 
-**合计 12/21。**
+**合计 13/21。**
 
 一句话读法：**地基基本齐了，越往后越空。** M3 那 6 张里现在只剩两张欠着：
 `chunk_embedding` 等 P2 的向量，`knowledge_section` 等 P2 的标题树。
