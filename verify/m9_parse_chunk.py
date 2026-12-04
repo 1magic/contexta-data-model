@@ -158,6 +158,13 @@ def main() -> int:
 
     # ---------- ② 幂等：按内容指纹去重，重跑不产新行 ----------
     print("\n② 幂等：再跑一次解析，不产生任何新行")
+    # **先自行收敛**：全量套件里，前面几条 verify（m2/m5/m6）会往 _verify/ 里造对象，
+    # 那些对象被接进了 raw/bronze，但没人解析过。不先把这批消化掉，
+    # 「第二次解析」拿到的就不是真空转 —— 而断言会以「幂等坏了」的面目失败，指向完全错误的方向。
+    # 这条教训和 m10 那次（sensor 的 tick 混进 job_ticks）是同一类：**断言没把起始状态圈定清楚**。
+    first = parse_all()
+    if first.parsed:
+        print(f"        先收敛：补解析了前序 verify 造的 {first.parsed} 份对象")
     before = scalar(f"SELECT count(*) FROM {TEXT}")
     again = parse_all()
     after = scalar(f"SELECT count(*) FROM {TEXT}")
