@@ -79,11 +79,11 @@ m9 的断言和产品改动同时发生，那会让人分不清「断言不严�
 
 ---
 
-## 二、PG 侧（服务态，可重建：计划 12 张 + 计划外 1 张）
+## 二、PG 侧（服务态，可重建：计划 12 张 + 计划外 2 张）
 
 计划 §4.3 标题写「11 张」，但清单逐行点名的实际是 12 张
 （`pii_policy` 与 `tenant_policy` 被合写在了一行）。本文件按 12 张定稿，见 ADR 0001-D3。
-第 13 行是计划外的，见 ADR 0004。
+第 13、14 行是计划外的，见 ADR 0004 / 0006。
 
 | # | 表 | 关键列 | 写模式 | 落地 | 状态 |
 |---|---|---|---|---|---|
@@ -92,14 +92,15 @@ m9 的断言和产品改动同时发生，那会让人分不清「断言不严�
 | 3 | `gov.contract_violation` | id, source_id, contract, failed_field, severity, payload | append | M1 | ✅ 已落地 |
 | 4 | `gov.pii_policy` | level, action, role_matrix, retention | upsert | M1 | ⬜ 待建 |
 | 5 | `gov.tenant_policy` | tenant_id, role_matrix, retention | upsert | M1 | ⬜ 待建 |
-| 6 | `idx.chunk_embedding` | chunk_id, index_release_id, embedding_model, vec vector(1024) | append + 版本列 | M3 | ⬜ 待建 |
+| 6 | `idx.chunk_embedding` | chunk_id, index_release_id, embedding_model, vec vector(1024) | append + 版本列 | M3 | ✅ 已落地（**P1 后补**；加 7 个定位列与 text 冗余，与词法表逐列对齐，见 ADR 0005-D6 / 0003-D4） |
 | 7 | `idx.chunk_lexical` | chunk_id, text, text_bigm, normalized_idents, index_release_id | append + GIN | M3 | ✅ 已落地（**P1 先做**；去 text_bigm、加 4 个定位列，见 ADR 0003-D2/D4） |
 | 8 | `idx.index_release` | index_release_id, data_release_id, embedding_model, chunk_count, state | append | M3 | ✅ 已落地（`ready` 全库唯一，见 ADR 0003-D3） |
-| 9 | `ops.release_manifest` | release_id, digest, components(jsonb), data_snapshot_id, stages | append（不可变） | M4 | ⬜ 待建 |
-| 10 | `ops.release_pointer` | env, release_id, updated_by | upsert（原子切换） | M4 | ⬜ 待建 |
+| 9 | `ops.release_manifest` | release_id, digest, components(jsonb), data_snapshot_id, stages | append（不可变） | M4 | ✅ 已落地（**P2 先做**；`stages` 换成 `eval_report_id` + `redlines`——发布时就得写死回滚阈值，见 ADR 0006-D3） |
+| 10 | `ops.release_pointer` | env, release_id, updated_by | upsert（原子切换） | M4 | ✅ 已落地（env 作主键，服务每请求现查，不缓存，见 ADR 0006-D4） |
 | 11 | `ops.audit_event` | event_id, actor, role, action, object, evidence_refs, release_id, trace_id | append | M4 | ⬜ 待建 |
 | 12 | `ops.hitl_task` | task_id, action, payload, trigger_reason, status, approved_by | upsert | M4 | ⬜ 待建 |
 | 13 | `ops.idempotency_key` | key(PK), scope, request_hash, status, response | upsert（抢-执行-回填） | P1（计划外） | ✅ 已落地（ADR 0004） |
+| 14 | `ops.eval_report` | eval_report_id, golden_set_size, metrics(jsonb), passed | append | P2（计划外） | ✅ 已落地（ADR 0006-D2） |
 
 ### 计划外的第 13 张：`ops.idempotency_key`（B9 要求，清单漏了）
 
@@ -130,7 +131,7 @@ schema 里。**不是我们设计的表，是工具托管的**——别手改、
 | 侧 | 计划 | 已落地 | 待建 |
 |---|---|---|---|
 | Iceberg | 9 | 7（+ 1 计划外） | 2 |
-| PG | 12 | 6（+ 2 计划外） | 6 |
+| PG | 12 | 9（+ 2 计划外） | 3 |
 
 **按落地里程碑拆：**
 
@@ -138,15 +139,19 @@ schema 里。**不是我们设计的表，是工具托管的**——别手改、
 |---|---|---|
 | M1（P0 地基） | raw×2 + ops/gov×5 | 5/7 |
 | M2（P1 薄切） | bronze×2 + silver_ticket_fact + gold×1 | 3/4 |
-| M3（P2 加深） | section + chunk + anchor + idx×3 | 4/6 |
-| M4（P3 发布） | ops×4 | 0/4 |
+| M3（P2 加深） | section + chunk + anchor + idx×3 | 5/6 |
+| M4（P3 发布） | ops×4 | 2/4 |
 
-**合计 13/21。**
+**合计 16/21。**
 
-一句话读法：**地基基本齐了，越往后越空。** M3 那 6 张里现在只剩两张欠着：
-`chunk_embedding` 等 P2 的向量，`knowledge_section` 等 P2 的标题树。
-词法索引两张提前做了 —— 计划把它们排在 M3，但检索链路是 P1 的门，形态定下来之后
-先做不会返工（批次记账那套向量那一路要复用）。
+一句话读法：**地基基本齐了，越往后越空。** M3 那 6 张里只剩一张欠着：
+`knowledge_section` 等 P2 的标题树。
+
+索引三张（`index_release` / `chunk_lexical` / `chunk_embedding`）都提前做了 ——
+计划把它们排在 M3，但检索链路是 P1 的门。先做不返工的原因现在有了实证：
+`chunk_embedding` 的定位列与词法表**逐列对齐**，批次账那套代码一行没改就复用了
+（只在 `release_id` 的哈希里加了编码器名，见 ADR 0005-D5）。
+如果当时把两张表设计成不同形状，加法就是「改批次账 + 改融合 + 改引用拼装」三处。
 
 真正的欠账只有一处，而且已经在 2026-12-04 处理掉：`evidence_anchor` 已从 chunk 里拆出来。
 它排在索引和 RAG 骨架之前做的理由只有一个 —— **上层一旦建在「锚点内联」的窄版形态上，
