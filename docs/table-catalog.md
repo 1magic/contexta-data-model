@@ -79,11 +79,11 @@ m9 的断言和产品改动同时发生，那会让人分不清「断言不严�
 
 ---
 
-## 二、PG 侧（服务态，可重建：计划 12 张 + 计划外 2 张）
+## 二、PG 侧（服务态，可重建：计划 12 张 + 计划外 4 张）
 
 计划 §4.3 标题写「11 张」，但清单逐行点名的实际是 12 张
 （`pii_policy` 与 `tenant_policy` 被合写在了一行）。本文件按 12 张定稿，见 ADR 0001-D3。
-第 13、14 行是计划外的，见 ADR 0004 / 0006。
+第 13–16 行是计划外的，见 ADR 0004 / 0006 / 0007。
 
 | # | 表 | 关键列 | 写模式 | 落地 | 状态 |
 |---|---|---|---|---|---|
@@ -101,15 +101,36 @@ m9 的断言和产品改动同时发生，那会让人分不清「断言不严�
 | 12 | `ops.hitl_task` | task_id, action, payload, trigger_reason, status, approved_by | upsert | M4 | ⬜ 待建 |
 | 13 | `ops.idempotency_key` | key(PK), scope, request_hash, status, response | upsert（抢-执行-回填） | P1（计划外） | ✅ 已落地（ADR 0004） |
 | 14 | `ops.eval_report` | eval_report_id, golden_set_size, metrics(jsonb), passed | append | P2（计划外） | ✅ 已落地（ADR 0006-D2） |
+| 15 | `ops.chat_log` | trace_id(PK), question, answer, refused/degraded(+理由), cited_ids(jsonb), retrieval(jsonb), mode, release_id, origin, elapsed_ms, tokens | append（**不可改**） | P2（计划外） | ✅ 已落地（ADR 0007。`retrieval` 存当次检索快照 —— 没有它就无法证明「同一个问句当时返回了别的东西」） |
+| 16 | `ops.bad_case` | bad_case_id(PK), trace_id(FK), source, severity, status, note | upsert（状态可流转） | P2（计划外） | ✅ 已落地（ADR 0007。`UNIQUE(trace_id, source)` 让规则每天扫一遍也不长重复行） |
 
 ### 计划外的第 13 张：`ops.idempotency_key`（B9 要求，清单漏了）
-
 计划 §6.6 的 B9 明文要求「`idempotency_key` 落库」，但 §4.3 的 12 张表里没有它的位置。
 落到 `ops.idempotency_key`，理由见 ADR 0004：幂等是**唯一约束**问题，不是日志问题 ——
 用 append 的 `ops.audit_event` 查重，唯一性只在代码里成立，并发下必穿帮。
 
 这是**计划自身的缺口**，不是「顺手加一张表」：能力是计划点名的，落点计划没给。
 所以补的动作仍然走契约流程（先改清单 → 再写迁移 → 再补 verify）。
+
+### 计划外的第 15、16 行（表清单行号）：`ops.chat_log` 与 `ops.bad_case`
+
+计划 C8 要求六指标「每条写清分母」，C10 要求「差评 / 拒答落库，带 trace_id 可回放」，
+但 §4.3 的 12 张表里没有请求记录的位置 —— 第三次遇到「点了名字没给落点」
+（前两次是 `idempotency_key` 和 `eval_report`）。
+
+两张表分开而不是合成一张，理由是**性质不同**：
+
+- `chat_log` 是**事实**，append-only。一次问答一行，写下去就不再改。
+  能被改写的台账，读出来的每个结论都要打折扣；
+- `bad_case` 是**待办**，有 `status` 要流转。它是「有人要动手」的清单，
+  和「当时发生了什么」是两个问题。
+
+合一张的后果：差评要 UPDATE 那行事实记录，于是「这次请求发生了什么」
+和「后来谁对它有过意见」混在同一行 —— 时间不同、主体也不同（一个系统、一个人）。
+
+`chat_log.retrieval` 这列值得单独说：它存当次检索到的块（`chunk_id` + 分数，**不含正文**）。
+没有它，"用 trace_id 复现"能做到的极限是再跑一遍，而那证明的是「现在是这个结果」，
+证明不了「当时是那个结果」。见 ADR 0007-D2 / D4。
 
 ### 计划外的第 14 张：`mig.schema_migration`
 
@@ -131,7 +152,7 @@ schema 里。**不是我们设计的表，是工具托管的**——别手改、
 | 侧 | 计划 | 已落地 | 待建 |
 |---|---|---|---|
 | Iceberg | 9 | 7（+ 1 计划外） | 2 |
-| PG | 12 | 9（+ 2 计划外） | 3 |
+| PG | 12 | 8（+ 4 计划外） | 4 |
 
 **按落地里程碑拆：**
 
@@ -142,7 +163,10 @@ schema 里。**不是我们设计的表，是工具托管的**——别手改、
 | M3（P2 加深） | section + chunk + anchor + idx×3 | 5/6 |
 | M4（P3 发布） | ops×4 | 2/4 |
 
-**合计 16/21。**
+**合计 15/21。**（2026-12-04 更正：之前记的 16 是数错了 —— 把计划外的
+`idempotency_key` 算进了计划内。里程碑表逐项相加是 5+3+5+2 = 15，与清单对得上。
+计划外的 4 张 PG 表（`idempotency_key` / `eval_report` / `chat_log` / `bad_case`）
+不计入这个分母，它们各有自己的 ADR。）
 
 一句话读法：**地基基本齐了，越往后越空。** M3 那 6 张里只剩一张欠着：
 `knowledge_section` 等 P2 的标题树。
