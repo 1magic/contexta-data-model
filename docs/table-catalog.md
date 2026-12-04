@@ -1,0 +1,160 @@
+# 表清单（契约冻结）
+
+> 版本：v1.0 · 2026-12-04
+> 依据：`data-platform-build-plan-v1` §4.1（存储分权）/ §4.2（Iceberg 侧）/ §4.3（PG 侧）
+> 状态：**已签字**。改动这份文件 = 改契约，按 ADR 流程走。
+
+## 这份文件是什么
+
+计划 P0 的出门条件之一是「9 + 11 张表清单签字」。签字的意思不是「我同意」，
+而是：**从今往后，任何一张表的增删改名，都要先改这里**。
+
+它同时是判断进度的尺子。没有它，每次问「做到哪了」都得重新考古一遍
+——这已经发生过一次：2026-12-04 定位进度时，花了半小时翻代码才数清到底有几张表。
+
+---
+
+## 零、分权原则（唯一一句）
+
+> **能被重算的放 PG，不能被重算的放 Iceberg。**
+
+| | Iceberg（MinIO + Nessie） | PostgreSQL |
+|---|---|---|
+| 放什么 | raw / bronze / silver / gold 的全部明细与聚合 | 检索索引、运行状态、发布指针、审计、治理策略 |
+| 是不是真相 | **是**。数据对不对，以它为准 | **不是**。索引可从 Iceberg 重建，状态可重放 |
+| 谁写 | 仅 data-model（raw 由接入作业提交，其余由 SQLMesh 经 Trino 写） | 仅 data-platform（各服务按表受限写入） |
+| 回滚方式 | 切 snapshot 或 branch | 切 release_pointer + 重建索引 |
+
+推论（决定了后面所有争议的裁法）：**PG 里的表随时可以删库重建，Iceberg 里的不行。**
+所以「要不要加一张 PG 表」永远比「要不要加一张 Iceberg 表」便宜——
+但也正因为便宜，PG 侧最容易长出没人管的表。
+
+---
+
+## 一、Iceberg 侧（数据真相，9 张）
+
+计划 §4.2 点名 9 张。下表第 5 列是本仓实际名字——**计划里的名字是示意名，不强制对齐**（见 ADR 0001-D1）。
+
+| # | 计划表名 | 实际表名 | SQLMesh kind | 分区 | 写入者 | 状态 |
+|---|---|---|---|---|---|---|
+| 1 | `raw.raw_doc_asset` | `raw.doc_asset` | EXTERNAL | `ingest_date` | 接入作业（PyIceberg） | ✅ 已落地 |
+| 2 | `raw.raw_ticket_event` | `raw.ticket_event` | EXTERNAL | `event_date` | 接入作业（PyIceberg） | ✅ 已落地 |
+| 3 | `bronze.bronze_doc_asset` | `bronze.doc_asset` | FULL | — | SQLMesh | ✅ 已落地 |
+| 4 | `bronze.bronze_ticket_event` | `bronze.ticket_event` | FULL | — | SQLMesh | ✅ 已落地 |
+| 5 | `silver.silver_ticket_fact` | `silver.ticket_current` | INCREMENTAL_BY_UNIQUE_KEY | — | SQLMesh | ✅ 已落地（口径见 ADR 0001-D2） |
+| 6 | `gold.gold_support_kpi` | — | FULL | `metric_date` | SQLMesh | ⬜ **待建**（不阻塞上层） |
+| 7 | `silver.silver_knowledge_section` | — | FULL | `doc_date` | SQLMesh | ⬜ **待建**（等 P2 标题树） |
+| 8 | `silver.silver_document_chunk` | `silver.doc_chunk` | FULL | — | SQLMesh | ✅ 已落地（窄版，见 ADR 0002-D4） |
+| 9 | `silver.silver_evidence_anchor` | — | FULL | `doc_date` | SQLMesh | ⬜ **待建 · 阻塞**（见下） |
+
+### 计划外的第 10 张：`bronze.doc_text`
+
+计划里没有这张表，但它是必需的：整条链上原本没有任何一层存过**正文**
+（raw / bronze / silver 全是元数据），没有正文就没有切片、没有索引、没有答案。
+
+它落在 bronze 而不是新开 namespace 的理由：分层按「谁加工过」分，不按「谁写入」分。
+字节解成可读文本，那就是 bronze 的语义。
+
+它是 **EXTERNAL**——纯 SQL 算不出正文（要读 S3 字节、解 HTML、以后还要 OCR），
+只能由 Python 作业写，SQLMesh 只声明只读。代价是 SQLMesh 看不见它的变化，
+刷新必须由编排层 restate。
+
+### 为什么 `evidence_anchor` 标「阻塞」
+
+它是**唯一一张不做就会让上层返工的表**。
+
+现在的 `silver.doc_chunk` 把锚点内联成一个字符串列：
+`object_uri#chars=0-186`。这在 P1 够用，但它是错的终态——PDF 的正确锚点是
+**页码 + 坐标**，不是全局字符偏移。
+
+如果先做 RAG API，API 就会按「锚点是字符串」来写。等 P2 改成 jsonb locator，
+要同时改四处：表结构、API 返回格式、索引里的 evidence 字段、评测集里
+`evidence_id` 的格式。四处一起改，就是计划 §0.5 说的「回头重做」。
+
+拆成独立表之后，locator 先填 `{"type":"chars","start":0,"end":186}`，
+P2 加 `page` / `bbox` 只是**加一个 key，不改表结构**。
+
+---
+
+## 二、PG 侧（服务态，可重建，12 张）
+
+计划 §4.3 标题写「11 张」，但清单逐行点名的实际是 12 张
+（`pii_policy` 与 `tenant_policy` 被合写在了一行）。本文件按 12 张定稿，见 ADR 0001-D3。
+
+| # | 表 | 关键列 | 写模式 | 落地 | 状态 |
+|---|---|---|---|---|---|
+| 1 | `ops.ingest_state` | source_id, partition_key, cursor_id, cursor_updated_at, last_batch_id, consecutive_failures | upsert | M1 | ✅ 已落地 |
+| 2 | `ops.run_evidence` | run_id, source_id, batch_id, stage, status, rows_*, snapshot_id, nessie_ref | append | M1 | ✅ 已落地 |
+| 3 | `gov.contract_violation` | id, source_id, contract, failed_field, severity, payload | append | M1 | ✅ 已落地 |
+| 4 | `gov.pii_policy` | level, action, role_matrix, retention | upsert | M1 | ⬜ 待建 |
+| 5 | `gov.tenant_policy` | tenant_id, role_matrix, retention | upsert | M1 | ⬜ 待建 |
+| 6 | `idx.chunk_embedding` | chunk_id, index_release_id, embedding_model, vec vector(1024) | append + 版本列 | M3 | ⬜ 待建 |
+| 7 | `idx.chunk_lexical` | chunk_id, text, text_bigm, normalized_idents, index_release_id | append + GIN | M3 | ⬜ 待建 |
+| 8 | `idx.index_release` | index_release_id, data_release_id, embedding_model, chunk_count, state | append | M3 | ⬜ 待建 |
+| 9 | `ops.release_manifest` | release_id, digest, components(jsonb), data_snapshot_id, stages | append（不可变） | M4 | ⬜ 待建 |
+| 10 | `ops.release_pointer` | env, release_id, updated_by | upsert（原子切换） | M4 | ⬜ 待建 |
+| 11 | `ops.audit_event` | event_id, actor, role, action, object, evidence_refs, release_id, trace_id | append | M4 | ⬜ 待建 |
+| 12 | `ops.hitl_task` | task_id, action, payload, trigger_reason, status, approved_by | upsert | M4 | ⬜ 待建 |
+
+### 计划外的第 13 张：`mig.schema_migration`
+
+迁移自己的元表（version / checksum / applied_at）。计划不会列它，因为没有迁移机制
+就没有「迁移」这件事本身。它必须在，但**谁都不许业务代码读它**。
+
+### 计划外的第 14 个 schema：`sqlmesh`
+
+SQLMesh 的 state（模型指纹、快照、已执行区间、audits 历史）存在 PG 的 `sqlmesh`
+schema 里。**不是我们设计的表，是工具托管的**——别手改、别写迁移，只做备份。
+
+它带来一个约束：state 丢了等于失去增量水位，重跑会全量重算（能自愈但慢）。
+这也是把 state 放 PG 而不是放文件的理由之一：`pg_dump` 的备份范围天然包含它。
+
+---
+
+## 三、现状汇总（2026-12-04）
+
+| 侧 | 计划 | 已落地 | 待建 |
+|---|---|---|---|
+| Iceberg | 9 | 6（+ 1 计划外） | 3 |
+| PG | 12 | 3（+ 2 计划外） | 9 |
+
+**按落地里程碑拆：**
+
+| 里程碑 | 要求的表 | 完成度 |
+|---|---|---|
+| M1（P0 地基） | raw×2 + ops/gov×5 | 5/7 |
+| M2（P1 薄切） | bronze×2 + silver_ticket_fact + gold×1 | 3/4 |
+| M3（P2 加深） | section + chunk + anchor + idx×3 | 1/6 |
+| M4（P3 发布） | ops×4 | 0/4 |
+
+一句话读法：**地基基本齐了，越往后越空。** 这不是问题——问题是 M3 那 6 张里
+已落地的 1 张（chunk）用的是「锚点内联」的窄版形态，而它下游的 `evidence_anchor`
+还没建。上层一旦建在窄版上，就要返工。
+
+---
+
+## 四、命名对照（计划名 ↔ 实际名）
+
+只列有差异的。**没有差异的表不要往这张表里加**，否则它会变成第二份清单。
+
+| 计划 | 实际 | 差异 | 裁法 |
+|---|---|---|---|
+| `raw.raw_doc_asset` | `raw.doc_asset` | 去掉了重复的 `raw_` 前缀 | 采用实际名（ADR 0001-D1） |
+| `raw.raw_ticket_event` | `raw.ticket_event` | 同上 | 采用实际名 |
+| `bronze.bronze_doc_asset` | `bronze.doc_asset` | 同上 | 采用实际名 |
+| `bronze.bronze_ticket_event` | `bronze.ticket_event` | 同上 | 采用实际名 |
+| `silver.silver_ticket_fact` | `silver.ticket_current` | 名不同 + 口径不同 | 采用实际名，补列待 gold 时评估（ADR 0001-D2） |
+| `silver.silver_document_chunk` | `silver.doc_chunk` | 缺 section_id / tokens | **暂不补**，等消费者出现（ADR 0002-D4） |
+
+命名规则（写进 ADR）：**namespace 已经表达了层，表名不再重复前缀。**
+`raw.doc_asset` 而不是 `raw.raw_doc_asset`，`silver.doc_chunk` 而不是 `silver.silver_document_chunk`。
+
+---
+
+## 五、维护约定
+
+- 加表：先改本文件 → 再写模型 / 迁移 → 再补 verify。**顺序不能反**，
+  反了就会出现「库里有表、没人知道它算不算契约」。
+- 删表：先在本文件标 `@deprecated(until=...)`，留一个发布周期，再删。
+- 改列：`data-model` 改模型 → `data-platform` 读 `information_schema` 的地方会自动跟；
+  但如果那一列被写死了（比如 m10 的 EXPECTED_ASSETS），verify 会红——**红了就改，别改回去**。
