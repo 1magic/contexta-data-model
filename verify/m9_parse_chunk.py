@@ -1,0 +1,312 @@
+"""DoD：解析层与切片层 —— 正文真的解出来了，切出来的块能按锚点逐字回指原文。
+
+这条链是 P1 的最后一截（计划：raw → chunk → 索引 → answer 全通）。它以前不存在的原因
+不是漏了，是**整条链上没有任何一层存过正文**：raw/bronze/silver 只搬元数据
+（uri / sha256 / title…），正文一直在 S3 躺着。所以这里要证的不是「跑通了」，
+而是三件容易假装做到、实际做不到的事：
+
+  ① **失败可见**：解不出来（pdf/docx）和对象没了（历史版本被清理）必须各自留痕，
+     不能静默丢。一份解不出的文档如果连一行都没有，「解析成功率」就是个谜。
+  ② **切分口径只有一处**：解析层算 block_count、SQLMesh 算 chunk 行数，
+     两个实现对同一份文档必须给同一个答案。这是全链路里最容易悄悄分叉的地方 ——
+     分叉了不会报错，只是「这份文档应该有 5 块，实际 3 块」，没人会主动去查。
+  ③ **锚点能回指**：拿 (uri, char_start, char_count) 去原文截，必须逐字等于 chunk 正文。
+     这是 P2「锚点可解析率 100%」的前置条件：此刻不对，后面接索引、接答案引用全是错的放大。
+
+另外证两条工程性质：
+  ④ 幂等：解析按内容指纹去重，重跑不产新行；切片是全量重算，但 chunk_id 集合必须不变
+     （变了说明 id 里没有绑定内容，历史引用会静默指错）。
+  ⑤ 新文档进来自动出切片：造一份已知三段结构的 markdown，走完整条链看结果。
+
+退出码：
+  0  全过
+  3  环境没起来（SQLMesh 缺 / Trino 不通 / 表读不到）
+  4  DoD 有条目没通过
+  5  执行链路失败（接入 / plan 报错）
+"""
+
+from __future__ import annotations
+
+import subprocess
+import sys
+from datetime import datetime, timezone
+from pathlib import Path
+from urllib.parse import quote
+
+DATA_MODEL = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(DATA_MODEL))
+
+from ingest import fetch, registry, run as runner  # noqa: E402
+from parse.run import parse_all  # noqa: E402
+
+COMPOSE = DATA_MODEL.parent / "data-platform" / "infra" / "docker-compose.yml"
+TRANSFORMS = DATA_MODEL / "transforms"
+SQLMESH = Path(sys.executable).parent / "sqlmesh"
+
+TEXT = "iceberg.bronze.doc_text"
+CHUNK = "iceberg.silver.doc_chunk"
+PROBE_SOURCE = "seed_verify"
+
+# 允许出现的状态。加新状态时这里必须同步加 —— 否则「一个新的失败类型悄悄出现」
+# 会被当成正常分布，而 DoD 依然全绿。
+KNOWN_STATUS = {
+    "ok",
+    "unsupported_format",
+    "empty",
+    "object_missing",
+    "content_mismatch",
+    "error",
+}
+
+results: list[tuple[str, bool, str]] = []
+
+
+def check(label: str, ok: bool, detail: str = "") -> bool:
+    results.append((label, ok, detail))
+    print(f"  {'PASS' if ok else 'FAIL'}  {label}" + (f"\n        {detail}" if detail else ""))
+    return ok
+
+
+def trino(sql: str) -> tuple[int, str]:
+    p = subprocess.run(
+        ["docker", "compose", "-f", str(COMPOSE), "exec", "-T", "trino",
+         "trino", "--execute", sql, "--output-format", "TSV"],
+        capture_output=True,
+        text=True,
+        timeout=180,
+    )
+    return p.returncode, (p.stdout.strip() if p.returncode == 0 else (p.stderr or p.stdout).strip())
+
+
+def rows(sql: str) -> list[tuple[str, ...]]:
+    rc, out = trino(sql)
+    if rc != 0:
+        return []
+    return [tuple(line.split("\t")) for line in out.splitlines() if line.strip()]
+
+
+def scalar(sql: str) -> str | None:
+    got = rows(sql)
+    return got[0][0] if got else None
+
+
+def apply_sqlmesh(*args: str) -> tuple[int, str]:
+    p = subprocess.run(
+        [str(SQLMESH), "plan", "prod", "--auto-apply", "--no-prompts", *args],
+        cwd=str(TRANSFORMS),
+        capture_output=True,
+        text=True,
+        timeout=900,
+    )
+    return p.returncode, (p.stdout or "") + (p.stderr or "")
+
+
+def put_object(key: str, body: bytes, title: str) -> None:
+    fetch.client().pipe(
+        key,
+        body,
+        ContentType="text/markdown",
+        # 中文元数据必须百分号编码：S3 自定义元数据只收 ASCII
+        Metadata={"owner": "data-platform@contexta", "title": quote(title, safe="")},
+    )
+
+
+def main() -> int:
+    print("=" * 62)
+    print("解析 + 切片 DoD：字节 → 正文 → 可回指的块")
+
+    # ---------- ⓪ 预检 ----------
+    print("\n⓪ 预检")
+    if not SQLMESH.exists():
+        print(f"  [FATAL] 找不到 {SQLMESH}，先 make env")
+        return 3
+    if scalar("SELECT 1") != "1":
+        print("  [FATAL] Trino 连不上，先 make up")
+        return 3
+    if scalar(f"SELECT count(*) FROM {TEXT}") is None:
+        print(f"  [FATAL] {TEXT} 读不到 —— 先跑 python -m parse.run")
+        return 3
+    if scalar(f"SELECT count(*) FROM {CHUNK}") is None:
+        print(f"  [FATAL] {CHUNK} 读不到 —— 先 make plan / make transform")
+        return 3
+    total = int(scalar(f"SELECT count(*) FROM {TEXT}") or 0)
+    check("SQLMesh 在、Trino 通、两张表都读得到", total > 0, f"doc_text {total} 行")
+
+    # ---------- ① 失败可见：每个非 ok 行都得说清为什么 ----------
+    print("\n① 失败可见：没解出正文的行都有原因")
+    statuses = {r[0]: int(r[1]) for r in rows(f"SELECT parse_status, count(*) FROM {TEXT} GROUP BY 1")}
+    unknown = set(statuses) - KNOWN_STATUS
+    check("状态值都在已知集合里", not unknown, f"出现了没登记的状态：{unknown}" if unknown else f"{statuses}")
+
+    no_reason = scalar(
+        f"SELECT count(*) FROM {TEXT} WHERE parse_status <> 'ok' AND (parse_error IS NULL OR parse_error = '')"
+    )
+    check(
+        "非 ok 的行都带 parse_error（不是空白一条）",
+        no_reason == "0",
+        f"{no_reason} 行没有原因 —— 「解不出来」但不说为什么，等于让人去翻日志",
+    )
+
+    ok_but_empty = scalar(
+        f"SELECT count(*) FROM {TEXT} WHERE parse_status = 'ok' AND (text IS NULL OR char_count = 0)"
+    )
+    check(
+        "ok 的行一定有正文（空文档不会被算成成功）",
+        ok_but_empty == "0",
+        f"{ok_but_empty} 行标了 ok 却没有正文 —— 那会让解析成功率虚高",
+    )
+
+    # ---------- ② 幂等：按内容指纹去重，重跑不产新行 ----------
+    print("\n② 幂等：再跑一次解析，不产生任何新行")
+    before = scalar(f"SELECT count(*) FROM {TEXT}")
+    again = parse_all()
+    after = scalar(f"SELECT count(*) FROM {TEXT}")
+    check(
+        "第二次解析 parsed=0、行数不变",
+        again.parsed == 0 and before == after,
+        f"parsed={again.parsed} 行数 {before} → {after}（跳过 {again.skipped} 个已解析内容版本）",
+    )
+
+    # ---------- ③ 归一化：切片依赖的三个前提 ----------
+    print("\n③ 归一化：CRLF / 连续空行 / 行尾空白都清掉了")
+    crlf = scalar(f"SELECT count(*) FROM {TEXT} WHERE text LIKE '%' || CHR(13) || '%'")
+    check("没有 CR（只留 LF）", crlf == "0", f"{crlf} 行还带回车 —— 会让同一份文档切出不同的块数")
+
+    blanks = scalar(f"SELECT count(*) FROM {TEXT} WHERE text LIKE '%' || CHR(10) || CHR(10) || CHR(10) || '%'")
+    check("没有连续三个换行", blanks == "0", f"{blanks} 行有空空行 —— 会切出一堆空块")
+
+    trail = scalar(f"SELECT count(*) FROM {TEXT} WHERE REGEXP_LIKE(text, '[ \\t]' || CHR(10))")
+    check("没有行尾空白", trail == "0", f"{trail} 行有行尾空格 —— 会让锚点偏移")
+
+    # ---------- ④ 一致性：block_count 与 chunk 行数必须同口径 ----------
+    print("\n④ 一致：解析层算的块数 == SQLMesh 切出的块数")
+    diff = rows(
+        f"SELECT t.asset_id, t.block_count, count(c.chunk_id) AS chunks FROM {TEXT} t "
+        f"LEFT JOIN {CHUNK} c ON c.asset_id = t.asset_id AND c.parsed_hash = t.parsed_hash "
+        f"WHERE t.parse_status = 'ok' GROUP BY 1, 2 HAVING t.block_count <> count(c.chunk_id)"
+    )
+    check(
+        "每份文档的 block_count 都等于它的 chunk 行数",
+        not diff,
+        f"{len(diff)} 份对不上：{diff[:3]}" if diff else "（两处实现：parse/extract.block_count 与 SQL 的 split 口径）",
+    )
+
+    # ---------- ⑤ 锚点：拿 char 区间切原文，逐字相同 ----------
+    print("\n⑤ 锚点可回指：substr(原文, char_start+1, char_count) == chunk 正文")
+    joined = scalar(
+        f"SELECT count(*) FROM {CHUNK} c JOIN {TEXT} t "
+        f"ON t.asset_id = c.asset_id AND t.parsed_hash = c.parsed_hash"
+    )
+    chunk_total = scalar(f"SELECT count(*) FROM {CHUNK}")
+    check(
+        "每个 chunk 都能找到它的原文版本",
+        joined == chunk_total,
+        f"chunk {chunk_total} / 能对上原文 {joined} —— 对不上说明 parsed_hash 断了",
+    )
+    bad = scalar(
+        f"SELECT count(*) FROM {CHUNK} c JOIN {TEXT} t "
+        f"ON t.asset_id = c.asset_id AND t.parsed_hash = c.parsed_hash "
+        f"WHERE SUBSTR(t.text, c.char_start + 1, c.char_count) <> c.text"
+    )
+    check(
+        "全部 chunk 按锚点截回来与正文逐字相同",
+        bad == "0",
+        f"{bad} 条对不上 —— 锚点是索引与引用契约的地基，这里错一位后面全错",
+    )
+
+    # ---------- ⑥ chunk_id 稳定：全量重算不换 id ----------
+    print("\n⑥ chunk_id 稳定：切片全量重算之后 id 集合不变")
+    ids_before = {r[0] for r in rows(f"SELECT DISTINCT chunk_id FROM {CHUNK}")}
+    rc, out = apply_sqlmesh("--restate-model", "silver.doc_chunk")
+    if rc != 0:
+        print(f"  [FATAL] restate silver.doc_chunk 失败：\n{out[-800:]}")
+        return 5
+    ids_after = {r[0] for r in rows(f"SELECT DISTINCT chunk_id FROM {CHUNK}")}
+    check(
+        "重算前后 chunk_id 集合逐条相同",
+        ids_before == ids_after,
+        f"{len(ids_before)} → {len(ids_after)}｜新增 {len(ids_after - ids_before)} 消失 {len(ids_before - ids_after)}"
+        "（id 里绑了内容：切法一改 id 就该变，没改就不许变 —— 变了说明引用会静默指错）",
+    )
+    # FULL 模型重建会把物理表整个切走，所以「集合相同」要靠上面那次逐条比，
+    # 而「内容没错位」由下面这条锚点回归兜住 —— 两者缺一，重算就可能悄悄换掉语义。
+    bad2 = scalar(
+        f"SELECT count(*) FROM {CHUNK} c JOIN {TEXT} t "
+        f"ON t.asset_id = c.asset_id AND t.parsed_hash = c.parsed_hash "
+        f"WHERE SUBSTR(t.text, c.char_start + 1, c.char_count) <> c.text"
+    )
+    check("重算之后锚点依然逐字对得上", bad2 == "0", f"{bad2} 条对不上")
+
+    # ---------- ⑦ 边界：没解出正文的文档不许进切片 ----------
+    print("\n⑦ 边界：只有 ok 的文档能进切片")
+    leaked = scalar(
+        f"SELECT count(*) FROM {CHUNK} c JOIN {TEXT} t ON t.asset_id = c.asset_id AND t.parsed_hash = c.parsed_hash "
+        f"WHERE t.parse_status <> 'ok'"
+    )
+    check("非 ok 的文档一条 chunk 都没有", leaked == "0", f"{leaked} 条来自解不出的文档")
+
+    # ---------- ⑧ 新文档进来自动出切片 ----------
+    print("\n⑧ 新文档：造一份已知三段结构的 markdown，走完整条链")
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S")
+    batch = datetime.now(timezone.utc).strftime("batch_%Y%m%dT%H%MZ")
+    spec = registry.load(PROBE_SOURCE)
+    key = f"{spec.root}{stamp}/chunkprobe.md"
+    blocked = f"# 切片探针 {stamp}\n\n第二段：这是正文的第一句话。\n\n第三段：结束。\n"
+    put_object(key, blocked.encode(), f"切片探针 {stamp}")
+    if runner.run(spec.source_id, batch_id=batch, ignore_cursor=True) != 0:
+        print("  [FATAL] 接入探针文档失败")
+        return 5
+    rc, out = apply_sqlmesh("--restate-model", "bronze.doc_asset")
+    if rc != 0:
+        print(f"  [FATAL] restate bronze 失败：\n{out[-800:]}")
+        return 5
+    parsed = parse_all()
+    check("新文档被解析出来（parsed > 0）", parsed.parsed > 0, f"本次解析 {parsed.parsed} 行，状态 {parsed.by_status}")
+
+    rc, out = apply_sqlmesh("--restate-model", "silver.doc_chunk")
+    if rc != 0:
+        print(f"  [FATAL] restate silver.doc_chunk 失败：\n{out[-800:]}")
+        return 5
+
+    got = rows(
+        f"SELECT chunk_no, char_start, char_count, text FROM {CHUNK} "
+        f"WHERE object_uri LIKE '%{stamp}/chunkprobe.md' ORDER BY chunk_no"
+    )
+    check("探针文档恰好切出 3 块", len(got) == 3, f"实际 {len(got)} 块：{[g[-1][:24] for g in got]}")
+    if len(got) == 3:
+        expect_first = f"# 切片探针 {stamp}"
+        check(
+            "第一块是标题行、锚点从 0 开始",
+            got[0][1] == "0" and got[0][3] == expect_first,
+            f"char_start={got[0][1]} 文本={got[0][3][:30]!r}",
+        )
+        gap_ok = all(
+            int(got[i + 1][1]) == int(got[i][1]) + int(got[i][2]) + 2 for i in range(len(got) - 1)
+        )
+        check(
+            "块之间正好隔两个换行（偏移没有漂）",
+            gap_ok,
+            f"偏移序列 {[(g[1], g[2]) for g in got]}",
+        )
+        check(
+            "标题块被识别成 heading_level=1",
+            scalar(
+                f"SELECT heading_level FROM {CHUNK} WHERE object_uri LIKE '%{stamp}/chunkprobe.md' ORDER BY chunk_no LIMIT 1"
+            ) == "1",
+        )
+
+    # ---------- 汇总 ----------
+    print("\n" + "=" * 62)
+    passed = sum(1 for _, ok, _ in results if ok)
+    print(f"{passed}/{len(results)} 通过")
+    if passed != len(results):
+        print("\n未通过：")
+        for label, ok, detail in results:
+            if not ok:
+                print(f"  · {label}　{detail}")
+        return 4
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

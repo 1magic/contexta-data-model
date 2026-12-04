@@ -49,3 +49,35 @@
     ingested_at: TIMESTAMP WITH TIME ZONE
     pii: VARCHAR
     owner: VARCHAR
+
+# 第三张外部表，也是**第一张不在 raw 层的外部表**。
+#
+# 它由 data-model 的解析作业（`python -m parse.run`）写，不由 SQLMesh 算 ——
+# 因为要读 S3 字节、解 HTML，那是 SQL 做不到的事。SQLMesh 在这里只做两件事：
+#   ① 知道它有哪些列（否则无法在 plan 阶段做 schema 预览，也没法把血缘连到解析层）；
+#   ② 声明「它真实存在，但别去重建它」。
+#
+# 这和 raw 两张表是同一个套路，plan §4.2 原话就是「EXTERNAL——由 Dagster 写，
+# SQLMesh 只声明、只读，保证血缘能连上但绝不去重建它」，区别只是这一层的名字叫 bronze。
+#
+# 代价（必须清醒）：**SQLMesh 看不见它的内容变化**。text 变了、行数涨了，SQLMesh 一概不知，
+# 所以 `silver.doc_chunk` 不会自己刷新 —— 刷新由编排层的 parse_doc_asset → chunk_doc_asset
+# 那条边触发（restate）。这就是「Dagster 存在的第一个理由」在新一层上的重演。
+#
+# 谁改这里：lakehouse/parsed_tables.py 的 doc_text_schema 改了，这里必须同步改。
+- name: iceberg.bronze.doc_text
+  description: 解析层出口：对象字节解码成的归一化文本（一个内容版本一行，append-only）
+  columns:
+    source_id: VARCHAR
+    asset_id: VARCHAR
+    object_uri: VARCHAR
+    object_sha256: VARCHAR
+    object_content_type: VARCHAR
+    parse_status: VARCHAR
+    parse_error: VARCHAR
+    parser: VARCHAR
+    text: VARCHAR
+    char_count: BIGINT
+    block_count: BIGINT
+    parsed_hash: VARCHAR
+    parsed_at: TIMESTAMP WITH TIME ZONE

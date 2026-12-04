@@ -1,0 +1,114 @@
+MODEL (
+  name silver.doc_chunk,
+  kind FULL,
+  description '文档切片：一份内容版本 → 若干块。P1 薄切按空行分段，每块带可回指原文的 char 区间。',
+  columns (
+    source_id VARCHAR,
+    asset_id VARCHAR,
+    object_uri VARCHAR,
+    parsed_hash VARCHAR,
+    chunk_id VARCHAR,
+    chunk_no BIGINT,
+    char_start BIGINT,
+    char_end BIGINT,
+    char_count BIGINT,
+    anchor VARCHAR,
+    heading_level BIGINT,
+    text VARCHAR,
+    quality_flags VARCHAR
+  )
+);
+
+-- ════════════════════════════════════════════════════════════════════════════
+-- 这张表补的是「链在 bronze 就断了」那一截：正文有了，但没人把它切成检索单位。
+--
+-- ── 为什么 P1 按空行切，而不是按标题树切 ─────────────────────────────────
+-- 计划把「结构感知切片 + 证据锚点」放在 P2，P1 只要求「一条假数据 raw → chunk →
+-- 索引 → answer 全通」。先按空行切的价值不在于切得好，在于**把链路接通**：
+-- 后面的索引、检索、拒答全都能真跑起来，P2 换切法时只换这一张模型。
+--
+-- 现在就做标题树切分的代价是具体的：Stage 0 的假数据是一句话一份文档，
+-- 拿它调「标题层级正确率」等于拿噪声调参。P2 要的是真实 PDF + docling 的版面还原，
+-- 那是另一件事（见 parse/extract.py 头部的支持面说明）。
+--
+-- ── 为什么 char_range 必须真算，不能只存块序号 ───────────────────────────
+-- 「锚点可解析率 100%」是 P2 的硬指标，它的前提就是此刻这一列是对的：
+-- 给一个 chunk，必须能回到原文的**确切区间**。只存段序号的话，一旦切分规则变了
+-- （P2 换成标题树），旧锚点全部失效 —— 而 char 区间换切法也照样指得回去。
+--
+-- ── 为什么这里的窗口函数在过滤空块之前算 ─────────────────────────────────
+-- 偏差链：split 之后如果有空串（连续空行 / 行首空行），先滤掉再累加 offset，
+-- 后面每一块的 char_start 都会偏「那两个换行符」。原文归一化已经把连续空行压成一个
+-- （parse/extract.normalize），所以空块很少 —— 但「很少」不是「没有」，
+-- 而这类偏差不会报错，只会让锚点慢慢错位。所以顺序是：先定位，再滤空。
+--
+-- ── 为什么是 FULL，不是增量 ───────────────────────────────────────────────
+-- 切片的正确性依赖「整篇文档一起看」。增量补切片会在文档更新时留下新旧混排的 chunk：
+-- 同一份文档既有旧切法的块、又有新切法的块，而两种切法算出的 char 区间互相对不上。
+-- Stage 0 只有几十份文档，全量重算几秒钟，用 FULL 换「任何时刻都能重放出一样的结果」
+-- 是划算的。这正是计划 §4.2 对 silver 切片表的原话。
+-- ════════════════════════════════════════════════════════════════════════════
+
+WITH blocks AS (
+  SELECT
+    t.source_id,
+    t.asset_id,
+    t.object_uri,
+    t.parsed_hash,
+    b.block                                AS block,
+    CAST(b.idx AS BIGINT)                  AS block_no,
+    -- 该块在归一化正文里的起始偏移 = 它前面所有块的 (长度 + 2 个换行符) 之和。
+    -- 窗口帧用「到前一行」而不是「到当前行」：当前行要减去自己的长度，多一次心算就多一次错。
+    COALESCE(
+      SUM(CHAR_LENGTH(b.block) + 2) OVER (
+        PARTITION BY t.source_id, t.asset_id
+        ORDER BY b.idx
+        ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING
+      ),
+      0
+    )                                      AS char_start
+  FROM iceberg.bronze.doc_text AS t
+  CROSS JOIN UNNEST(SPLIT(t.text, CHR(10) || CHR(10))) WITH ORDINALITY AS b(block, idx)
+  -- parse_status 不是 ok 的行 text 本来就是 NULL，这里显式过滤是为了让意图可读：
+  -- 只有解析成功的文档才切片，其余（pdf/docx/对象已删/内容对不上）在 doc_text 里留痕。
+  WHERE t.parse_status = 'ok' AND t.text IS NOT NULL
+),
+
+clean AS (
+  SELECT * FROM blocks WHERE TRIM(block) <> ''
+)
+
+SELECT
+  source_id,
+  asset_id,
+  object_uri,
+  parsed_hash,
+  -- chunk_id 的组成是刻意的：内容版本（asset_id）+ 块序号 + 块内容。
+  -- 只用 (asset_id, 序号) 的话，切分规则一改，同一个 id 就指向了不同的文字，
+  -- 而历史引用（评测集、答案里的 citation）会静默指错。带上内容 hash 之后，
+  -- 切法变了 = id 变了 = 旧引用自然失效，失效比指错好。
+  'chk_' || SUBSTR(TO_HEX(MD5(TO_UTF8(ASSET_ID || ':' || CAST(block_no AS VARCHAR) || ':' || block))), 1, 16)
+    AS chunk_id,
+  block_no                               AS chunk_no,
+  char_start,
+  char_start + CHAR_LENGTH(block)        AS char_end,
+  CHAR_LENGTH(block)                     AS char_count,
+  -- 锚点：对象地址 + 字符区间。**P1 的形态，不是终态**。
+  -- P2 会换成 jsonb locator（page / bbox / timecode），因为 PDF 的正确锚点是页码和坐标，
+  -- 不是全局 char offset。现在先给 char 区间，好处是「可解析率 100%」此刻就成立：
+  -- 拿 uri 取回对象、按区间截取，就能还原出这一段。
+  object_uri || '#chars=' || CAST(char_start AS VARCHAR) || '-' || CAST(char_start + CHAR_LENGTH(block) AS VARCHAR)
+    AS anchor,
+  -- 标题层级先探出来但不建树：P2 要做 section 树时，这一列就是它的输入。
+  -- 探不出来给 NULL，不给 0 —— 0 会被误当成「正文块」，而 NULL 明确说「不知道」。
+  CASE
+    WHEN REGEXP_LIKE(block, '^#{1,6} ') THEN CAST(CHAR_LENGTH(REGEXP_EXTRACT(block, '^(#+)', 1)) AS BIGINT)
+    ELSE NULL
+  END                                    AS heading_level,
+  block                                  AS text,
+  -- 质检门是 P2 的事。这里先只标一件与阈值无关的事实：块太短。
+  -- 阈值 20 是暂定值，**不要拿它当验收标准** —— Stage 0 的假数据一句话一份文档，
+  -- 几乎全会被标上，那说明的是假数据的形状，不是切片的质量。
+  CASE WHEN CHAR_LENGTH(block) < 20 THEN 'very_short' ELSE '' END
+    AS quality_flags
+FROM clean
