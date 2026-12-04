@@ -93,10 +93,13 @@ SELECT
   char_start,
   char_start + CHAR_LENGTH(block)        AS char_end,
   CHAR_LENGTH(block)                     AS char_count,
-  -- 锚点：对象地址 + 字符区间。**P1 的形态，不是终态**。
-  -- P2 会换成 jsonb locator（page / bbox / timecode），因为 PDF 的正确锚点是页码和坐标，
-  -- 不是全局 char offset。现在先给 char 区间，好处是「可解析率 100%」此刻就成立：
-  -- 拿 uri 取回对象、按区间截取，就能还原出这一段。
+  -- 锚点：对象地址 + 字符区间。**已废弃，P2 拆完删。**
+  -- 正版的定位信息在 silver.evidence_anchor（独立表，locator 是 JSON）。
+  -- 这里保留一列不是图方便，是因为 m9 的断言在验它，一次性删掉会让回归红 ——
+  -- 而「回归红了就改断言」这条纪律不能用在「产品本来就要改」的地方，
+  -- 那会让人分不清是断言不严还是结构在变。先并存一个发布周期。
+  -- 为什么不直接沿用这一列当终态：PDF 的正确锚点是页码 + 坐标，不是全局字符偏移；
+  -- 而且一个 chunk 跨两页时需要两个锚点，字符串单列表达不了。详见 ADR 0002。
   object_uri || '#chars=' || CAST(char_start AS VARCHAR) || '-' || CAST(char_start + CHAR_LENGTH(block) AS VARCHAR)
     AS anchor,
   -- 标题层级先探出来但不建树：P2 要做 section 树时，这一列就是它的输入。

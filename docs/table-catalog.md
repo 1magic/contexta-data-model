@@ -45,7 +45,7 @@
 | 6 | `gold.gold_support_kpi` | — | FULL | `metric_date` | SQLMesh | ⬜ **待建**（不阻塞上层） |
 | 7 | `silver.silver_knowledge_section` | — | FULL | `doc_date` | SQLMesh | ⬜ **待建**（等 P2 标题树） |
 | 8 | `silver.silver_document_chunk` | `silver.doc_chunk` | FULL | — | SQLMesh | ✅ 已落地（窄版，见 ADR 0002-D4） |
-| 9 | `silver.silver_evidence_anchor` | — | FULL | `doc_date` | SQLMesh | ⬜ **待建 · 阻塞**（见下） |
+| 9 | `silver.silver_evidence_anchor` | `silver.evidence_anchor` | FULL | —（未分区，ADR 0002-D5） | SQLMesh | ✅ 已落地 |
 
 ### 计划外的第 10 张：`bronze.doc_text`
 
@@ -59,20 +59,23 @@
 只能由 Python 作业写，SQLMesh 只声明只读。代价是 SQLMesh 看不见它的变化，
 刷新必须由编排层 restate。
 
-### 为什么 `evidence_anchor` 标「阻塞」
+### `evidence_anchor` 为什么要独立成表（2026-12-04 已拆出）
 
-它是**唯一一张不做就会让上层返工的表**。
+它是**唯一一张不做就会让上层返工的表**，所以排在索引和 RAG 骨架之前先做完。
 
-现在的 `silver.doc_chunk` 把锚点内联成一个字符串列：
-`object_uri#chars=0-186`。这在 P1 够用，但它是错的终态——PDF 的正确锚点是
-**页码 + 坐标**，不是全局字符偏移。
+原来的 `silver.doc_chunk` 把锚点内联成一个字符串列：`object_uri#chars=0-186`。
+这在 P1 够用，但它是错的终态——PDF 的正确锚点是**页码 + 坐标**，不是全局字符偏移；
+而且一个 chunk 跨两页时需要**两个**锚点才谈得上完整定位，字符串单列在结构上表达不了 N:1。
 
-如果先做 RAG API，API 就会按「锚点是字符串」来写。等 P2 改成 jsonb locator，
+如果先做 RAG API，API 就会按「锚点是字符串」来写。等 P2 换锚点形态，
 要同时改四处：表结构、API 返回格式、索引里的 evidence 字段、评测集里
 `evidence_id` 的格式。四处一起改，就是计划 §0.5 说的「回头重做」。
 
-拆成独立表之后，locator 先填 `{"type":"chars","start":0,"end":186}`，
+拆成独立表之后，locator 存 `{"kind":"chars","start":0,"end":186}`，
 P2 加 `page` / `bbox` 只是**加一个 key，不改表结构**。
+
+`silver.doc_chunk.anchor` 这一列保留但已标废弃，P2 拆完删——保留一个发布周期是为了不让
+m9 的断言和产品改动同时发生，那会让人分不清「断言不严」还是「结构在变」。
 
 ---
 
@@ -115,7 +118,7 @@ schema 里。**不是我们设计的表，是工具托管的**——别手改、
 
 | 侧 | 计划 | 已落地 | 待建 |
 |---|---|---|---|
-| Iceberg | 9 | 6（+ 1 计划外） | 3 |
+| Iceberg | 9 | 7（+ 1 计划外） | 2 |
 | PG | 12 | 3（+ 2 计划外） | 9 |
 
 **按落地里程碑拆：**
@@ -124,12 +127,17 @@ schema 里。**不是我们设计的表，是工具托管的**——别手改、
 |---|---|---|
 | M1（P0 地基） | raw×2 + ops/gov×5 | 5/7 |
 | M2（P1 薄切） | bronze×2 + silver_ticket_fact + gold×1 | 3/4 |
-| M3（P2 加深） | section + chunk + anchor + idx×3 | 1/6 |
+| M3（P2 加深） | section + chunk + anchor + idx×3 | 2/6 |
 | M4（P3 发布） | ops×4 | 0/4 |
 
-一句话读法：**地基基本齐了，越往后越空。** 这不是问题——问题是 M3 那 6 张里
-已落地的 1 张（chunk）用的是「锚点内联」的窄版形态，而它下游的 `evidence_anchor`
-还没建。上层一旦建在窄版上，就要返工。
+**合计 10/21。**
+
+一句话读法：**地基基本齐了，越往后越空。** 这不是问题——M3 那 6 张本来就要等 P2
+（索引三张等检索，section 等标题树）。
+
+真正的欠账只有一处，而且已经在 2026-12-04 处理掉：`evidence_anchor` 已从 chunk 里拆出来。
+它排在索引和 RAG 骨架之前做的理由只有一个 —— **上层一旦建在「锚点内联」的窄版形态上，
+P2 就要连着改四处**。现在拆完了，上层可以放心建。
 
 ---
 

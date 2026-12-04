@@ -13,7 +13,8 @@ object_uri || '#chars=' || char_start || '-' || char_end
 → s3://contexta-landing/seed_s3_apac/14.md#chars=0-186
 ```
 
-这在 P1 够用：拿去 `substr(text, start + 1, count)` 能逐字截回原文，132/132 通过。
+这在 P1 够用：拿去 `substr(text, start + 1, count)` 能逐字截回原文，写这份 ADR 时
+132/132 通过（数字会随数据增长，口径不变）。
 **但它是错的终态，而且错在两处。**
 
 ## 问题一：字符偏移不是所有格式的正确锚点
@@ -46,11 +47,16 @@ silver.evidence_anchor
   anchor_id   VARCHAR   -- 确定性 ID：anc_ + md5(chunk_id : kind : 序号)[:16]
   chunk_id    VARCHAR   -- 指回 silver.doc_chunk，N:1
   kind        VARCHAR   -- chars / pdf / av（P1 只有 chars）
-  locator     JSONB     -- 类型专属的定位信息
+  locator     VARCHAR   -- 类型专属的定位信息，内容是 JSON 文本（见下方「为什么不是 jsonb」）
   resolved    BOOLEAN   -- 此刻能不能解析回原文（P2 指标的分母/分子都靠它）
   object_uri  VARCHAR   -- 冗余一列：校验时不用回表
-  located_at  TIMESTAMP WITH TIME ZONE
 ```
+
+**没有「锚点建立时间」这一列**，原设计有 `located_at = NOW()`，实现时删掉了。
+非确定性函数会让模型每次渲染出不同的 SQL，指纹每次都变，于是**每次 apply 都重建这张视图**。
+后果不止是浪费：它让 `m3_bronze` 的「没有改动时不该重刷」变红，而那条断言红了指向的是
+「state 库坏了」——**一个模型的非确定性伪装成了另一个模块的 bug**。
+锚点的建立时间本来也没有消费者，真要溯源看 `bronze.doc_text.parsed_at`。
 
 `chunk_id` 是外键语义但**不建 Iceberg 外键**（Iceberg 没有外键约束），
 靠 verify 断言「每个 chunk 至少有一个 anchor」。
@@ -77,9 +83,25 @@ silver.evidence_anchor
 1. **没有类型安全**。写错 key（`"strat"`）不会报错，只会静默变成「解析不了」。
    缓解：写入侧只有一处（一个 SQL 模型），并且在 verify 里断言 key 的集合。
 2. **不能建普通 btree 索引**。`locator->>'start'` 可以建表达式索引，但 `BETWEEN` 查询
-   要显式建。P1 只有 132 行，不建；触发条件是「anchor 表超过 10 万行」。
+   要显式建。P1 只有 147 行，不建；触发条件是「anchor 表超过 10 万行」。
 3. `jsonb` 在 Trino 里是 `VARCHAR` + `json_format`，读写要转两次。
    这是跨引擎的固有摩擦，不是选错了。
+
+**实现时发现的一个约束（计划没写）**：`jsonb` 是 **PostgreSQL 的类型**，
+而这张表在 Iceberg 上，Iceberg 的类型系统里根本没有 json —— 只有 string / struct / list / map。
+
+三个选项，选了第三个：
+
+| 方案 | 为什么不用 |
+|---|---|
+| PG 的 `jsonb` | 这张表不在 PG。PG 只放服务态，明细数据在 Iceberg（§4.1 分权） |
+| Iceberg `struct` | 类型安全，但 P2 加 `page`/`bbox` 就得 `ALTER TABLE`，违背「加 key 不改表结构」这个初衷 |
+| Iceberg `string` | 存 JSON 文本。**采用**，代价见上三条 |
+
+所以列类型是 `VARCHAR`，内容是 JSON 文本。没有类型安全这件事用两道闸兜：
+写入侧只有 `silver/evidence_anchor.sql` 一个模型，以及 verify 里
+`json_size(...) = 3 AND json_extract_scalar(locator,'$.kind') = 'chars'` 这组断言。
+**没有闸的裸 JSON 才是坑。**
 
 ### D3：P1 的 `resolved` 真算，不占位
 
@@ -106,7 +128,7 @@ silver.evidence_anchor
 计划写 `doc_date` 分区，但**文档没有可靠的发布日**——这和 `bronze.doc_text`
 按 `parsed_at` 而不是业务时间分区是同一个问题。
 
-P1 表只有 132 行，不分区。触发条件：超过 100 万行，或出现「按文档时间范围扫描」的查询。
+P1 表只有一百多行，不分区。触发条件：超过 100 万行，或出现「按文档时间范围扫描」的查询。
 
 ## 后果
 
