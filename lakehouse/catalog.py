@@ -230,11 +230,38 @@ def assign_branch(name: str, to_hash: str, expected_hash: str | None = None) -> 
 
 def assign_ref(name: str, to_hash: str, expected_hash: str | None = None, kind: str = "branch") -> None:
     """移动任意引用（branch 或 tag）。tag 一般不该动，但「同一批重试后把 tag 指到最终 commit」
-    是合法用法 —— 保持 tag 单调前进，而不是留一个指向半成品的旧 tag。"""
+    是合法用法 —— 保持 tag 单调前进，而不是留一个指向半成品的旧 tag。
+
+    ── 2026-12-07 修：这里原来只发 query 参数，不带 body，而 Nessie 0.110.1 会拒绝 ──
+
+    旧写法是：
+
+        PUT /v1/trees/branch/main?expectedHash=<old>&hash=<new>        （body 为空）
+
+    返回 400 `assignReference.assignTo: must not be null`。也就是说，
+    `make rollback HASH=…`（→ `lakehouse.refs rollback` → 这里）**从来没有跑通过**。
+    它看起来一直有：命令在、帮助在、警告文案写得比谁都全，
+    只是真正移动指针的那一行少了一个 body —— 而这条路径平时没人走，
+    等到真需要回滚的那天才发现。
+
+    正确形状是把 `Reference` 放进 body，query 只留并发保护：
+
+        PUT /v1/trees/branch/main?expectedHash=<old>
+        {"type": "BRANCH", "name": "main", "hash": "<new>"}
+
+    顺带说明为什么一开始会写错：报错信息是「assignTo 不能为空」，
+    而人读它的第一反应是「那我在 body 里加 assignTo 吧」，于是往
+    `/v2` 上试、往 `{"assignTo": …}` 上试，全都不对 —— 因为**缺的是 body 本身**，
+    不是缺某个字段。报错说的是它没收到东西，不是它收到了看不懂的东西。
+    """
     if kind not in ("branch", "tag"):
         raise ValueError("kind 只能是 branch 或 tag")
     expected = expected_hash or current_commit(name)
-    _http("PUT", f"/v1/trees/{kind}/{urllib.parse.quote(name)}?expectedHash={expected}&hash={to_hash}")
+    _http(
+        "PUT",
+        f"/v1/trees/{kind}/{urllib.parse.quote(name)}?expectedHash={expected}",
+        {"type": kind.upper(), "name": name, "hash": to_hash},
+    )
 
 
 def delete_ref(name: str, kind: str = "branch") -> None:
