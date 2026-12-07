@@ -10,6 +10,8 @@ display_name: 亚太资料库（假数据源，用于打通接入链路）
 # 契约要写到版本号。源侧换契约 = 换一行，不是偷偷改代码。
 contract: doc_asset@1.0.0
 
+serving: true    # 亚太区的真实语料，用户问到的就是这些文档
+
 s3:
   bucket: contexta-landing
   prefix: seed_s3_apac/

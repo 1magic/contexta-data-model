@@ -19,6 +19,8 @@ display_name: 欧非资料库（假数据源，用来验证多源接入）
 
 contract: doc_asset@1.0.0
 
+serving: true    # 欧非区的真实语料
+
 s3:
   bucket: contexta-landing
   prefix: seed_s3_emea/

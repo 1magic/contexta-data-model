@@ -258,7 +258,16 @@ def main() -> int:
     batch = datetime.now(timezone.utc).strftime("batch_%Y%m%dT%H%MZ")
     spec = registry.load(PROBE_SOURCE)
     key = f"{spec.root}{stamp}/chunkprobe.md"
-    blocked = f"# 切片探针 {stamp}\n\n第二段：这是正文的第一句话。\n\n第三段：结束。\n"
+    # 时间戳必须落进**每一段正文**，不能只写在标题里 —— 和 m13 的 lexprobe 同一个坑。
+    # 标题是单独一块，正文两块逐字节相同，于是每跑一次回归就往语料里加一份同文副本，
+    # 而标注判分是交集：副本数就是「标一条要填几个锚点」。基准会自己动（坑 62）。
+    # 这几条断言看的是结构（3 块 / 偏移 / heading_level），不比对正文，
+    # 所以往正文里拌 stamp 不影响它们。
+    blocked = (
+        f"# 切片探针 {stamp}\n\n"
+        f"第二段：这是正文的第一句话。（探针 {stamp}）\n\n"
+        f"第三段：结束。（探针 {stamp}）\n"
+    )
     put_object(key, blocked.encode(), f"切片探针 {stamp}")
     if runner.run(spec.source_id, batch_id=batch, ignore_cursor=True) != 0:
         print("  [FATAL] 接入探针文档失败")

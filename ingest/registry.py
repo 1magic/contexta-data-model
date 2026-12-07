@@ -9,6 +9,13 @@
       不该改源定义，否则同一份 YAML 在两个环境里含义不同，最容易被误会。
     · owner / pii 的缺省 —— owner 必须源侧逐个声明（没声明就是坏数据）。
       pii 可以在源级给策略（整个源都是同一敏感级别是常见的），但必须显式写在 defaults 里。
+
+`serving` 为什么必填、且没有缺省值：
+    「这个源的文档要不要出现在用户能检索到的答案里」是一个**业务决定**，
+    不是配置细节。给它一个默认值（无论 true 还是 false）等于替人做了这个决定，
+    而两种默认都会出事：默认 true → 测试源漏进生产索引，索引悄悄变成一半假数据；
+    默认 false → 新接的真源静默不被检索，用户问什么都说「没找到」。
+    所以缺这一项直接报错，让人在写 YAML 的那一刻就回答它。
 """
 
 from __future__ import annotations
@@ -31,6 +38,7 @@ class SourceSpec:
     contract: str
     bucket: str
     prefix: str
+    serving: bool = True
     defaults: dict[str, str] = field(default_factory=dict)
     display_name: str = ""
     notes: str = ""
@@ -76,15 +84,37 @@ def load(source_id: str) -> SourceSpec:
     if "@" not in contract:
         raise SourceSpecError(f"contract 要写成 name@version，现在是 {contract!r}")
 
+    if "serving" not in data:
+        raise SourceSpecError(
+            f"{path.name} 缺 serving —— 这个源的文档要不要进生产检索？"
+            f"必须写 true 或 false：不给默认值，因为这个决定不该由默认值替你做"
+        )
+    if not isinstance(data["serving"], bool):
+        raise SourceSpecError(
+            f"{path.name} 的 serving 要写布尔值（true/false），现在是 {data['serving']!r} —— "
+            f"写成 \"false\" / \"no\" 会被当成非空字符串，也就是真值"
+        )
+
     return SourceSpec(
         source_id=source_id,
         contract=contract,
+        serving=data["serving"],
         bucket=_require(data, "s3.bucket"),
         prefix=_require(data, "s3.prefix"),
         defaults={str(k): str(v) for k, v in (data.get("defaults") or {}).items()},
         display_name=str(data.get("display_name") or ""),
         notes=str(data.get("notes") or ""),
     )
+
+
+def serving_sources() -> list[str]:
+    """能进生产检索的源。索引层按这个白名单取数（见 serve/lexical_index.read_chunks）。"""
+    return [sid for sid in list_sources() if load(sid).serving]
+
+
+def test_sources() -> list[str]:
+    """明确标了 serving: false 的源 —— 只有 DoD 会碰它们。"""
+    return [sid for sid in list_sources() if not load(sid).serving]
 
 
 def list_sources() -> list[str]:
@@ -98,7 +128,8 @@ def main(argv: list[str]) -> int:
     if cmd == "list":
         for sid in list_sources():
             spec = load(sid)
-            print(f"{spec.source_id:16} {spec.contract:20} s3://{spec.root}")
+            mark = "生产" if spec.serving else "测试"
+            print(f"{spec.source_id:16} {spec.contract:20} s3://{spec.root}  [{mark}]")
             print(f"{'':16} 缺省策略 {spec.defaults or '(无)'}")
         return 0
     if cmd == "show" and len(argv) > 2:
@@ -106,6 +137,7 @@ def main(argv: list[str]) -> int:
         print(f"source_id  {spec.source_id}")
         print(f"contract   {spec.contract}")
         print(f"root       s3://{spec.root}")
+        print(f"serving    {spec.serving}")
         print(f"defaults   {spec.defaults}")
         return 0
     print("用法：python -m ingest.registry [list|show <source_id>]")

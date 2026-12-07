@@ -9,6 +9,12 @@ display_name: 接入作业 DoD 专用源
 
 contract: doc_asset@1.0.0
 
+# serving: false —— 这个源进**数据链路**（ingest → raw → silver），
+# 但**不进生产检索**（index 那一层按 serving 白名单取数）。
+# 这两个决定必须分开写：它需要走完整条链才能验接入作业，
+# 但它造的东西是探针，如果进了索引，用户搜到的就会是「第 01 号文档」。
+serving: false
+
 s3:
   bucket: contexta-landing
   prefix: _verify/
