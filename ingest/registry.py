@@ -38,7 +38,12 @@ class SourceSpec:
     contract: str
     bucket: str
     prefix: str
-    serving: bool = True
+    # **没有缺省值，也不许有。** 曾经写成 `serving: bool = True`，而 `load()` 里
+    # 同时有一道「缺 serving 就报错」的校验 —— 两道门看起来都在，实际上只有一道：
+    # 任何人绕开 `load()` 直接构造 SourceSpec（测试、迁移脚本、将来的 V2 加载器），
+    # 都会拿到 True，而 True 恰好是「静默把测试源放进生产索引」那一侧。
+    # 这是本地最常见的那种错：**闸门修了，闸门后面的默认值没修**。
+    serving: bool
     defaults: dict[str, str] = field(default_factory=dict)
     display_name: str = ""
     notes: str = ""
