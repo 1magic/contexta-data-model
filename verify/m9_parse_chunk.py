@@ -307,14 +307,15 @@ def main() -> int:
     # 但 doc_object 还是 upsert 的旧态，JOIN 一行都匹配不上 —— 切片 silently 变成 0 块。
     # 这不是「多此一举的 refresh」：独立跑 doc_chunk 的 restate 会拿到一个空交集，
     # 而空交集的表现是「文档没被切」，看起来像切分算法的 bug。
-    rc, out = apply_sqlmesh("--restate-model", "silver.doc_object")
+    # 两张表放进**同一个 plan**：SQLMesh 按 DAG 自己定顺序（doc_chunk 依赖 doc_object），
+    # 分成两次 plan 只是多付一次全环境 diff 的钱（实测每次 20–30 秒），并不更安全。
+    # 判据：「谁先谁后」能交给工具算的，就不要用两次调用去表达。
+    rc, out = apply_sqlmesh(
+        "--restate-model", "silver.doc_object",
+        "--restate-model", "silver.doc_chunk",
+    )
     if rc != 0:
-        print(f"  [FATAL] restate silver.doc_object 失败：\n{out[-800:]}")
-        return 5
-
-    rc, out = apply_sqlmesh("--restate-model", "silver.doc_chunk")
-    if rc != 0:
-        print(f"  [FATAL] restate silver.doc_chunk 失败：\n{out[-800:]}")
+        print(f"  [FATAL] restate silver.doc_object + doc_chunk 失败：\n{out[-800:]}")
         return 5
 
     got = rows(
