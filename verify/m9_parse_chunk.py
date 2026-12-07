@@ -186,9 +186,16 @@ def main() -> int:
     check("没有行尾空白", trail == "0", f"{trail} 行有行尾空格 —— 会让锚点偏移")
 
     # ---------- ④ 一致性：block_count 与 chunk 行数必须同口径 ----------
-    print("\n④ 一致：解析层算的块数 == SQLMesh 切出的块数")
+    # 口径只对**当前版本**成立：切片现在 JOIN `silver.doc_object` 只切 `current_asset_id`
+    # 指向的那一版（一份文档改过内容就有两个 asset_id）。拿全量比会得到
+    # 「block_count=16 而 chunks=0」这种差异 —— 那不是切分算错了，是那一版已经被顶替，
+    # 按设计就不该有块。**断言的口径必须和实现的口径一致，否则它验的是别的模型。**
+    print("\n④ 一致：解析层算的块数 == SQLMesh 切出的块数（只对当前版本）")
     diff = rows(
         f"SELECT t.asset_id, t.block_count, count(c.chunk_id) AS chunks FROM {TEXT} t "
+        f"JOIN iceberg.silver.doc_object o "
+        f"  ON o.source_id = t.source_id AND o.object_uri = t.object_uri "
+        f" AND o.current_asset_id = t.asset_id "
         f"LEFT JOIN {CHUNK} c ON c.asset_id = t.asset_id AND c.parsed_hash = t.parsed_hash "
         f"WHERE t.parse_status = 'ok' GROUP BY 1, 2 HAVING t.block_count <> count(c.chunk_id)"
     )
@@ -196,6 +203,20 @@ def main() -> int:
         "每份文档的 block_count 都等于它的 chunk 行数",
         not diff,
         f"{len(diff)} 份对不上：{diff[:3]}" if diff else "（两处实现：parse/extract.block_count 与 SQL 的 split 口径）",
+    )
+
+    # 配套的一条：非当前版本**一块都不许有**。它才是「只切当前版本」的判别力所在 ——
+    # 只留上面那条的话，把 JOIN 删掉也能绿（老口径下全量都会切，块数照样对得上）。
+    stale_chunks = scalar(
+        f"SELECT count(*) FROM {CHUNK} c "
+        f"LEFT JOIN iceberg.silver.doc_object o "
+        f"  ON o.source_id = c.source_id AND o.object_uri = c.object_uri "
+        f"WHERE o.current_asset_id IS DISTINCT FROM c.asset_id"
+    )
+    check(
+        "被顶替的历史版本一条 chunk 都没有（旧内容不会和新内容一起进索引）",
+        stale_chunks == "0",
+        f"{stale_chunks} 条块来自非当前版本 —— 检索会同时返回 v1 和 v2 两段互相矛盾的正文",
     )
 
     # ---------- ⑤ 锚点：拿 char 区间切原文，逐字相同 ----------
@@ -278,6 +299,18 @@ def main() -> int:
         return 5
     parsed = parse_all()
     check("新文档被解析出来（parsed > 0）", parsed.parsed > 0, f"本次解析 {parsed.parsed} 行，状态 {parsed.by_status}")
+
+    # ── 先让 silver.doc_object 收敛，再切 ────────────────────────────────
+    # doc_chunk 现在 JOIN silver.doc_object 只切「当前版本」（一份文档改过一次内容
+    # 就有两个 asset_id，不这么切的话新旧两版会一起变成 chunk，答案可能过时）。
+    # 代价是这条链上多了一个**必须先跑到的上游**：新对象进了 bronze.doc_text，
+    # 但 doc_object 还是 upsert 的旧态，JOIN 一行都匹配不上 —— 切片 silently 变成 0 块。
+    # 这不是「多此一举的 refresh」：独立跑 doc_chunk 的 restate 会拿到一个空交集，
+    # 而空交集的表现是「文档没被切」，看起来像切分算法的 bug。
+    rc, out = apply_sqlmesh("--restate-model", "silver.doc_object")
+    if rc != 0:
+        print(f"  [FATAL] restate silver.doc_object 失败：\n{out[-800:]}")
+        return 5
 
     rc, out = apply_sqlmesh("--restate-model", "silver.doc_chunk")
     if rc != 0:

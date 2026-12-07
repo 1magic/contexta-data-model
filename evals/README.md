@@ -4,7 +4,8 @@
 
 | 文件 | 是什么 | 谁能写 |
 |---|---|---|
-| `golden_v0.yaml` | 金标集（问题 + 期望命中的锚点） | **只有人** |
+| `golden_v1.yaml` | **当前**金标集（41 条：33 条填了锚点 + 8 条无答案） | **只有人** |
+| `golden_v0.yaml` | 占位语料时代的 6 条，已退役。留着是因为它记着「为什么无答案类必须有」 | 只读，别再往里加 |
 | `gate.yaml` | 回归门的阈值 | 人定，随金标集调整 |
 
 ## 为什么标注不能交给 AI
@@ -53,7 +54,7 @@ docker compose -f infra/docker-compose.yml --env-file infra/.env exec -T trino \
 （在 `data-platform/infra` 下跑。`USING (chunk_id)` 不行 —— Trino 里 `USING` 之后
 该列不属于任何一侧，`a.chunk_id` 会报「无法解析」。用 `ON`。）
 
-然后把它填进 `golden_v0.yaml` 对应 case 的 `evidence_ids`：
+然后把它填进 `golden_v1.yaml` 对应 case 的 `evidence_ids`：
 
 ```yaml
 - id: e-001

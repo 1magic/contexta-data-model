@@ -32,10 +32,13 @@ import hashlib
 import json
 import sys
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from urllib.parse import quote
 
 from ingest.fetch import client
 from ingest.registry import SourceSpec, load
+
+CORPUS = Path(__file__).resolve().parent / "corpus"
 
 # 18 份好数据按这四种类型分布。四种都要出现，否则 content_type 的 enum
 # 只有三个值被测过，第四个（docx）哪天写错了没人知道。
@@ -153,6 +156,60 @@ def upload_docs(
     return keys
 
 
+def upload_corpus(spec: SourceSpec, *, only: str = "", root: str = "handbook/") -> list[str]:
+    """把 `seeds/corpus/*.md` 当成真实语料上传。返回 key 列表。
+
+    ── 为什么要有这条通道，而不是继续用 make_body ──────────────────────────
+    `make_body` 造的是「亚太资料库 第 09 号文档（fixed）」—— 它能验证链路通不通，
+    但它验证不了**检索对不对**：所有文档的正文长度一样、词分布一样、没有实体词，
+    于是 BM25 排序结果是随机的，向量检索也没东西可区分。
+    拿这种语料调 top_k、调融合权重，等于拿噪声调参；而调出来的参数会在第一批
+    真实文档进场的当天全部作废。评测集也是同理：占位文本里没有「答案在哪一段」
+    这个问题，所以金标集只能留空。
+
+    ── 为什么默认**不带 tag 子目录** ──────────────────────────────────────
+    `upload_docs` 的 tag 会拼进对象键（`{prefix}/{tag}/01.pdf`），那是给探针用的：
+    每次 verify 都要造一批**新对象**，才能断言「本次新落盘」。
+    真实语料要的恰恰相反 —— 改一篇文档，得让同一个 object_uri 的内容变，
+    这样 asset_id（= 内容指纹）变、object_uri 不变，才是「文档更新」而不是
+    「多了一份新文档」。带 tag 的话 v2 会和 v1 并存，语料里同一份文档有两版，
+    检索会同时返回两段互相矛盾的正文。
+
+    `only` 用来只上传指定前缀的文件（如 `only="09"`），演练「改一篇」时用。
+    """
+    fs = client()
+    folder = f"{spec.root}{root}"
+    files = sorted(CORPUS.glob("*.md"))
+    if not files:
+        raise SystemExit(f"{CORPUS} 里没有 .md 文件 —— 真实语料还没写？")
+    if only:
+        files = [f for f in files if f.name.startswith(only)]
+        if not files:
+            names = ", ".join(p.name for p in sorted(CORPUS.glob("*.md")))
+            raise SystemExit(f"--only {only} 没匹配到文件。可用的：{names}")
+
+    keys: list[str] = []
+    for f in files:
+        text = f.read_text(encoding="utf-8")
+        # 标题取第一个一级标题。取不到就退回文件名 —— 但绝不编一个，
+        # 编出来的标题会进 doc_object.title，然后被当成源侧声明的元数据。
+        title = next((ln[2:].strip() for ln in text.splitlines() if ln.startswith("# ")), f.stem)
+        key = f"{folder}{f.name}"
+        fs.pipe(
+            key,
+            text.encode(),
+            ContentType="text/markdown",
+            Metadata={
+                "owner": "docs@contexta",
+                "title": quote(title, safe=""),
+                "lang": spec.defaults.get("lang", "zh"),
+                "pii": spec.defaults.get("pii", "low"),
+            },
+        )
+        keys.append(key)
+    return keys
+
+
 def make_event(seq: int, tag: str, tenant: str) -> dict:
     """一条事件的业务本体。**事件身份只由三个字段决定**：
 
@@ -266,9 +323,24 @@ def main(argv: list[str]) -> int:
     ap.add_argument("--good", type=int, default=18)
     ap.add_argument("--bad", type=int, default=2)
     ap.add_argument("--tag", default="", help="放进子目录，并把 tag 拌进内容（让 sha 变化）")
+    ap.add_argument("--corpus", action="store_true",
+                    help="上传 seeds/corpus/ 的真实语料（markdown），而不是造占位文档")
+    ap.add_argument("--only", default="", help="配合 --corpus：只传文件名以该前缀开头的（如 09）")
     args = ap.parse_args(argv[1:])
 
     spec = load(args.source)
+
+    if args.corpus:
+        if args.tag:
+            # 这两件事互斥：tag 会造新对象，而真实语料要的是「同一个对象内容变」。
+            # 允许它们一起用的唯一结果，是语料里同一份文档出现两版而没人报错。
+            raise SystemExit("--corpus 与 --tag 不能同时用：tag 会造新对象而不是更新对象")
+        keys = upload_corpus(spec, only=args.only)
+        print(f"已上传 {len(keys)} 份真实语料 → s3://{spec.root}handbook/")
+        for k in keys:
+            print(f"  {k}")
+        return 0
+
     keys = upload(spec, good=args.good, bad=args.bad, tag=args.tag)
     print(f"已造 {len(keys)} 个对象 → s3://{spec.root}{args.tag + '/' if args.tag else ''}")
     if spec.contract_name == "ticket_event":

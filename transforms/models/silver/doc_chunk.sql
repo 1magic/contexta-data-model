@@ -1,7 +1,7 @@
 MODEL (
   name silver.doc_chunk,
   kind FULL,
-  description '文档切片：一份内容版本 → 若干块。P1 薄切按空行分段，每块带可回指原文的 char 区间。',
+  description '文档切片：一份内容版本 → 若干块。P1 薄切按空行分段，每块带可回指原文的 char 区间。只切 doc_object 当前指向的那一版内容。',
   columns (
     source_id VARCHAR,
     asset_id VARCHAR,
@@ -68,6 +68,22 @@ WITH blocks AS (
       0
     )                                      AS char_start
   FROM iceberg.bronze.doc_text AS t
+  -- ── 只切**当前版本** ───────────────────────────────────────────────────
+  -- `bronze.doc_text` 是版本流水：一个对象改一次内容就是新的一行（asset_id 是内容指纹）。
+  -- 直接切它，同一份文档的每一版都会变成 chunk —— 于是语料里同时存在
+  -- 「ramp 10,50,100」和「ramp 5,25,100」两段互相矛盾的操作步骤，检索到哪一段看运气。
+  --
+  -- 这个错误在合成语料上是看不见的：那些文档从来不更新（或是更新成完全不同的
+  -- 第 N 号文档，肉眼一看就是两条）。真实手册改一段之后，两版并存的样子
+  -- 非常像「正常的两条不同内容」，**没有一条断言会红** —— 它只是让答案可能过时。
+  --
+  -- `silver.doc_object` 就是「一对象一行、当前态」的那张表（INCREMENTAL_BY_UNIQUE_KEY
+  -- (source_id, object_uri)）。历史没有丢，还在 bronze 里；要它回来，把
+  -- current_asset_id 指回去就行 —— 和「退役而非删除」是同一个思路。
+  JOIN iceberg.silver.doc_object AS o
+    ON o.source_id   = t.source_id
+   AND o.object_uri  = t.object_uri
+   AND o.current_asset_id = t.asset_id
   CROSS JOIN UNNEST(SPLIT(t.text, CHR(10) || CHR(10))) WITH ORDINALITY AS b(block, idx)
   -- parse_status 不是 ok 的行 text 本来就是 NULL，这里显式过滤是为了让意图可读：
   -- 只有解析成功的文档才切片，其余（pdf/docx/对象已删/内容对不上）在 doc_text 里留痕。
