@@ -114,10 +114,13 @@ cases:
   - id: p-101
     kind: procedure
     question: "重启网关的步骤"
-    gold_answer: "摘流量等排空 → 重启进程 → 等健康检查连续三次通过 → 按 10/50/100 回挂 → 回放积压"
-    evidence_ids: [anc_C7B201D04C803CAE, anc_0ED07DFF3B4CF15D, anc_6AF67F3A05281060,
-                   anc_E5150A5CE6E04DFD, anc_8908A6183C36CAD9]
-    note: 五步分在五段，这是步骤类题的真实形状
+    gold_answer: "摘流量等排空 → 重启进程 → 等健康检查连续三次通过 → 按 5/25/100 回挂 → 回放积压"
+    evidence_ids: [anc_AEAB1099B2D2FC8B, anc_E71019253B8C7A6B, anc_2B50788585F59280,
+                   anc_BBC08A10176F0C1F, anc_E587E1A7E964F300]
+    note: 五步分在五段，这是步骤类题的真实形状。**2026-12-08 重锚过一次**：原文按 10/50/100 回挂，
+      12-07 文档改版改成 5/25/100 之后，旧锚点随旧版本数据一起消失（5 个全查不到），
+      这五段在新批次里按段位一一对应。gold_answer 的档位跟着改成 5/25/100 —— 不改的话
+      这题考的是「复述已删掉的旧内容」。
 
   - id: p-102
     kind: procedure
