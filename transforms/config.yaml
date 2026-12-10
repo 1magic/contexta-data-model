@@ -61,7 +61,10 @@ gateways:
 
   # ── Spark 网关：计算引擎（**已备好，当前未启用**）──────────────────────────
   # 2026-12-10 实测结论：容器/宿主机两边都能跑 Spark（`make verify-spark` 五段全绿，
-  # 读 + 写都验过），但**让模型走它**跑出来是空表、还不报错，见 infra/ROADMAP §5.3。
+  # 读 + 写都验过），但**让模型走它**跑出来是空表、还不报错。根因已定位（见 infra/ROADMAP §5.3）：
+  # SQLMesh 的 Spark 适配器把 v2 表的 `SHOW TABLE EXTENDED` 异常吞成空列表 → `replace_query`
+  # 误判「表不存在」→ 走 CTAS → 撞上 evaluator 刚建好的空表 → Spark 静默跳过整个 SELECT。
+  # 空壳表 snapshots=0 / files=0（一次都没写过），数据本身没丢，是视图被指到了空壳上。
   # 所以 model_defaults.gateway 现在是 trino，这段配置留着是为了「查清楚了就改一个词」。
   # 编排（`gateway` 放在 MODEL 块、`gateway_managed_virtual_layer` 怎么选）的推演见 USAGE §4.6：
   #   · Trino 严格校验 Iceberg 视图的 dialect 标签，见到 `spark` 直接拒（ICEBERG_UNSUPPORTED_VIEW_DIALECT）
@@ -138,7 +141,8 @@ default_gateway: trino
 gateway_managed_virtual_layer: false
 
 model_defaults:
-  # ⚠️ 2026-12-10 临时回滚：Spark 网关「建了空表、没写进数据」，见 infra/ROADMAP §5.3。
+  # ⚠️ 2026-12-10 临时回滚：Spark 网关「建了空表、没写进数据」。空壳表 snapshots=0 / files=0，
+  # 一次都没写过；**数据本身没丢**，是视图被指到了空壳上。根因见 infra/ROADMAP §5.3。
   # 回 trino 是为了**先把数据指回去**（旧快照的真实表还在）。网关定义保留着，能一条命令切回来。
   gateway: trino
   dialect: trino
