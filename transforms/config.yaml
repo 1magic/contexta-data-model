@@ -59,9 +59,88 @@ gateways:
     # 那样限定名会变成 sqlmesh.sqlmesh._versions（库名和 schema 名重了，读起来别扭）。
     state_schema: state
 
+  # ── Spark 网关：计算引擎（**已备好，当前未启用**）──────────────────────────
+  # 2026-12-10 实测结论：容器/宿主机两边都能跑 Spark（`make verify-spark` 五段全绿，
+  # 读 + 写都验过），但**让模型走它**跑出来是空表、还不报错，见 infra/ROADMAP §5.3。
+  # 所以 model_defaults.gateway 现在是 trino，这段配置留着是为了「查清楚了就改一个词」。
+  # 编排（`gateway` 放在 MODEL 块、`gateway_managed_virtual_layer` 怎么选）的推演见 USAGE §4.6：
+  #   · Trino 严格校验 Iceberg 视图的 dialect 标签，见到 `spark` 直接拒（ICEBERG_UNSUPPORTED_VIEW_DIALECT）
+  #   · Spark 根本不校验这个标签（把 iceberg-spark-runtime 里 org/apache/iceberg/spark/** 全解包，
+  #     0 个类含 "dialect"），它直接拿 sql-text 用自己的解析器跑
+  #   · 而虚拟层视图的正文恒为 `SELECT * FROM <物理表>`，不带模型 SQL 的方言
+  #   → 所以「由 Trino 建、两边都能读；由 Spark 建、只有 Spark 能读」。谁严格，谁负责建。
+  # 四组对照实测（default_gateway × gateway_managed_virtual_layer）：
+  #   spark+false → 全部视图 Spark 建 → Trino 一个都读不了
+  #   spark+true  → 各建各的 → Trino 读不了 Spark 那些模型的视图
+  #   trino+false → 全部 Trino 建 → 两边都读得到  ← 就是现在这套
+  spark:
+    connection:
+      type: spark
+      # ⚠️ 这里**不能**写 `catalog: iceberg`：SQLMesh 会调 setCurrentCatalog，
+      # Iceberg REST 不支持 → 回退成 `USE CATALOG`（Spark 4 语法）→ Spark 3.5 语法错。
+      # 默认 catalog 交给下面的 spark.sql.defaultCatalog。
+      config:
+        spark.master: "local[2]"
+        # Iceberg Spark 集成 + S3FileIO 所需的 AWS SDK（shaded）。
+        # **不需要** hadoop-aws / aws-java-sdk-bundle（那两个是 Hadoop fs.s3a 的路，约 290 MB）。
+        # 路径指向本机缓存（make spark-setup 下的），容器里由 compose 覆盖成 /spark-cache/jars。
+        spark.jars: "/Users/meng/.cache/contexta-spark/jars/iceberg-aws-bundle-1.7.1.jar,/Users/meng/.cache/contexta-spark/jars/iceberg-spark-runtime-3.5_2.12-1.7.1.jar"
+        spark.driver.memory: "2g"
+        spark.sql.shuffle.partitions: "2"
+        # Java 17 的模块封装要求这些 --add-opens，少一条的症状是 IllegalAccessError（报错里带 Spark 内部类名）。
+        # ⚠️ 这个键里**只放环境无关的东西**。Nessie 会把 s3.endpoint 下发成 http://minio:9000
+        # （容器内主机名），宿主机解析不到，需要把 minio 指到 127.0.0.1 —— 但那个 hosts 文件
+        # **只有宿主机该有**（容器里 minio 本来就是真主机名，指到 127.0.0.1 反而是错的）。
+        # 所以它不走这个键，由宿主机侧用 JAVA_TOOL_OPTIONS 注入（见 infra/Makefile 的 WITH_ENV）。
+        #
+        # 为什么不能像别的键那样用 SQLMESH__… 在容器里覆盖掉：SQLMesh 的环境变量合并会把键名
+        # **整个小写**（loader.load_config_from_env 里 key.lower()），而这个是 camelCase
+        # → 环境变量只能表达 `spark.driver.extrajavaoptions`，和 yaml 里的键**对不上**，
+        # 设了等于没设，而且不报错。这类键只能写死在 yaml 里。
+        spark.driver.extraJavaOptions: "--add-opens=java.base/java.lang=ALL-UNNAMED --add-opens=java.base/java.lang.invoke=ALL-UNNAMED --add-opens=java.base/java.lang.reflect=ALL-UNNAMED --add-opens=java.base/java.io=ALL-UNNAMED --add-opens=java.base/java.net=ALL-UNNAMED --add-opens=java.base/java.nio=ALL-UNNAMED --add-opens=java.base/java.util=ALL-UNNAMED --add-opens=java.base/java.util.concurrent=ALL-UNNAMED --add-opens=java.base/java.util.concurrent.atomic=ALL-UNNAMED --add-opens=java.base/sun.nio.ch=ALL-UNNAMED --add-opens=java.base/sun.nio.cs=ALL-UNNAMED --add-opens=java.base/sun.security.action=ALL-UNNAMED --add-opens=java.base/sun.util.calendar=ALL-UNNAMED"
+        spark.sql.extensions: "org.apache.iceberg.spark.extensions.IcebergSparkSessionExtensions"
+        spark.sql.catalog.iceberg: "org.apache.iceberg.spark.SparkCatalog"
+        spark.sql.catalog.iceberg.type: "rest"
+        spark.sql.catalog.iceberg.uri: "http://localhost:19120/iceberg/"
+        spark.sql.catalog.iceberg.warehouse: "warehouse"
+        spark.sql.catalog.iceberg.io-impl: "org.apache.iceberg.aws.s3.S3FileIO"
+        spark.sql.catalog.iceberg.s3.endpoint: "http://localhost:9000"
+        spark.sql.catalog.iceberg.s3.path-style-access: "true"
+        spark.sql.catalog.iceberg.s3.access-key-id: "minioadmin"
+        spark.sql.catalog.iceberg.s3.secret-access-key: "minioadmin"
+        spark.sql.catalog.iceberg.s3.region: "us-east-1"
+        spark.sql.defaultCatalog: "iceberg"
+        # 我们一张 spark_catalog 的表都不建（全在 iceberg catalog），但 Spark 起会话时
+        # 仍按默认值在**当前目录**建 spark-warehouse/。宿主机上那会往仓根扔目录，
+        # 容器里当前目录是只读挂载、直接失败 —— 所以两边都钉到 /tmp。
+        spark.sql.warehouse.dir: "/tmp/spark-warehouse"
+
+    # 两个网关必须指向**同一个** state：CLI 走默认网关的 state，模型执行走自己的网关，
+    # 分开就会变成「CLI 看不见 Spark 跑出来的东西」，是软性不一致，比报错难查。
+    state_connection:
+      type: postgres
+      host: localhost
+      port: 5432
+      user: contexta_sqlmesh
+      database: sqlmesh
+      password: contexta_sqlmesh_dev
+    state_schema: state
+
+# 默认网关 = 「替项目做杂活的那个引擎」，不是「跑数据的引擎」。
+# 它负责：① dev/mig 环境的视图 ② CLI 的默认连接 ③ 没声明 gateway 的模型。
+# 杂活里唯一挑方言的就是建视图，所以它必须是 Trino。
 default_gateway: trino
 
+# false = 整个虚拟层由一个网关建（就是 default_gateway）。
+# 前提是各网关看到同一个 Nessie catalog（数据目录互通）。若将来某个网关指向另一套 catalog，
+# 必须改成 true，否则默认网关没法在别人的 catalog 里建视图。
+# 注意：翻转这个值会让已有环境判为变更（环境实体上记着 gateway_managed），视图要重建。
+gateway_managed_virtual_layer: false
+
 model_defaults:
+  # ⚠️ 2026-12-10 临时回滚：Spark 网关「建了空表、没写进数据」，见 infra/ROADMAP §5.3。
+  # 回 trino 是为了**先把数据指回去**（旧快照的真实表还在）。网关定义保留着，能一条命令切回来。
+  gateway: trino
   dialect: trino
   # 增量模型的起点。FULL 模型不看这个值，但 SQLMesh 要求配置里有 start。
   start: 2026-11-01
