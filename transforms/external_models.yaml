@@ -81,3 +81,37 @@
     block_count: BIGINT
     parsed_hash: VARCHAR
     parsed_at: TIMESTAMP WITH TIME ZONE
+
+# 第四张外部表，也是**第一张由 Spark 作业写的表**（`mig` 层）。
+#
+# 和上面的 doc_text 相比只换了一样东西：写入引擎。那个是 Python 解析作业，
+# 这个是 Spark 清洗作业（`python -m mig.clean_doc_asset`）。契约完全一样 ——
+# SQLMesh 声明列、只读、不重建，「有新数据了」的信号由编排层 restate 传进来。
+#
+# 为什么单独一个 schema 而不是写进 bronze：bronze / silver 归 SQLMesh 管，
+# 两个写入者管同一张表是红线（data-platform/infra/ROADMAP.md §4）。
+# 名字上把写入者分开，谁写哪张表不用查文档。
+#
+# 这张表的结构**与 bronze.doc_asset 逐列相同**，是刻意的：Spark 版清洗要拿
+# Trino 版对拍，结构对不上就没法比行。对拍是这条链路唯一的正确性证据 ——
+# 「跑绿了」什么都证明不了，SQLMesh Spark 网关那次就是跑绿、有表、0 行。
+#
+# 谁改这里：lakehouse/mig_tables.py 的 MIG_TABLES 改了结构，这里必须同步改。
+# 两边不同步**不会当场报错**，只会在 plan 阶段露出一份对不上的列清单。
+- name: iceberg.mig.doc_asset
+  description: Spark 清洗作业产出的当前有效文档资产（与 bronze.doc_asset 同结构，可逐行对拍）
+  columns:
+    asset_id: VARCHAR
+    schema_version: VARCHAR
+    source_id: VARCHAR
+    ingest_batch_id: VARCHAR
+    object_uri: VARCHAR
+    object_sha256: VARCHAR
+    object_size_bytes: BIGINT
+    object_content_type: VARCHAR
+    title: VARCHAR
+    lang: VARCHAR
+    pii: VARCHAR
+    owner: VARCHAR
+    ingested_at: TIMESTAMP WITH TIME ZONE
+    source_updated_at: TIMESTAMP WITH TIME ZONE
