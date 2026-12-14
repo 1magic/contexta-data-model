@@ -157,9 +157,9 @@ jobs:
             docker compose -f data-platform/infra/docker-compose.yml \
               --env-file data-platform/infra/.env.test -p contexta-test "$@"
           }
-          # postgres 是本地构建镜像（Dockerfile.postgres），registry 里没有，
-          # 必须先 build；直接 up 会去 pull 然后 pull access denied。
-          dc build postgres
+          # postgres / minio 都是本地构建镜像（Dockerfile.postgres / Dockerfile.minio），
+          # registry 里没有；必须先 build，直接 up 会去 pull 然后失败。
+          dc build postgres minio
           dc up -d postgres minio
           for _ in $(seq 1 60); do
             dc exec -T postgres pg_isready -U contexta -d contexta >/dev/null 2>&1 && break
