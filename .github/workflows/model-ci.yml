@@ -106,6 +106,9 @@ jobs:
       PG_HOST: localhost
       PG_PORT: "5433"
       SQLMESH_DB_PASSWORD: contexta_sqlmesh_dev
+      # GitHub runner 未登录拉 Docker Hub 会被限流；CI 用 Quay 源。
+      MINIO_IMAGE: quay.io/minio/minio:latest
+      MC_IMAGE: quay.io/minio/mc:latest
     steps:
       # 官方要求：checkout PR 的 merge ref（不是分支头），plan 才是「合并后会发生什么」。
       - name: checkout PR merge ref
