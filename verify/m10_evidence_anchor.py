@@ -28,6 +28,7 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -55,7 +56,14 @@ def check(label: str, ok: bool, detail: str = "") -> bool:
 
 
 def connect():
-    return trino.dbapi.connect(host="localhost", port=8080, user="contexta", catalog="iceberg")
+    # 端口跟栈走：测试栈的 Trino 在 8081。写死 8080 会让 `make verify-anchor STACK=test`
+    # 去读生产的数据，然后拿它跟测试栈的对照 —— 两边都对不上，报一个假的不一致。
+    return trino.dbapi.connect(
+        host=os.environ.get("CONTEXTA_TRINO_HOST", "localhost"),
+        port=int(os.environ.get("CONTEXTA_TRINO_PORT", "8080")),
+        user=os.environ.get("CONTEXTA_TRINO_USER", "contexta"),
+        catalog=os.environ.get("CONTEXTA_TRINO_CATALOG", "iceberg"),
+    )
 
 
 def query(sql: str) -> list[tuple]:

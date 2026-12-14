@@ -15,7 +15,8 @@ contract: doc_asset@1.0.0
 # 但它造的东西是探针，如果进了索引，用户搜到的就会是「第 01 号文档」。
 serving: false
 
-s3:
+connector:
+  type: s3
   bucket: contexta-landing
   prefix: _verify/
 

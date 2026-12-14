@@ -50,14 +50,13 @@ ADD_OPENS = " ".join(
 
 def build_conf(catalog: str = "iceberg") -> dict[str, str]:
     """作业用的 SparkConf。键名必须与 Spark / Iceberg 官方一致，否则不报错、只是不生效。"""
-    return {
-        # local[2] 够跑千行级清洗。真上量时改成 k8s://… 或换成独立 spark-submit，
-        # 这一行是唯一需要动的地方（其余 conf 两边通用）。
-        "spark.master": os.environ.get("CONTEXTA_SPARK_MASTER", "local[2]"),
+    mode = os.environ.get("CONTEXTA_SPARK_SUBMIT_MODE", "local").strip().lower()
+    conf = {
         "spark.jars": os.environ.get("CONTEXTA_SPARK_JARS", DEFAULT_JARS),
         "spark.driver.memory": os.environ.get("CONTEXTA_SPARK_DRIVER_MEMORY", "2g"),
         "spark.sql.shuffle.partitions": os.environ.get("CONTEXTA_SPARK_SHUFFLE_PARTITIONS", "4"),
         "spark.driver.extraJavaOptions": ADD_OPENS,
+        "spark.executor.extraJavaOptions": ADD_OPENS,
         "spark.sql.extensions": "org.apache.iceberg.spark.extensions.IcebergSparkSessionExtensions",
         f"spark.sql.catalog.{catalog}": "org.apache.iceberg.spark.SparkCatalog",
         f"spark.sql.catalog.{catalog}.type": "rest",
@@ -84,6 +83,14 @@ def build_conf(catalog: str = "iceberg") -> dict[str, str]:
         # 建 spark-warehouse/。容器里当前目录是只读挂载 → 直接失败，所以钉到 /tmp。
         "spark.sql.warehouse.dir": "/tmp/spark-warehouse",
     }
+    if mode == "local":
+        # 本地自己起 JVM。
+        conf["spark.master"] = os.environ.get("CONTEXTA_SPARK_MASTER", "local[2]")
+    else:
+        # k8s 的 master 由 spark-submit 设；executor pod 要连回 driver，
+        # 所以 driver 监听所有网卡（driver.host 由 mig/submit.py 传）。
+        conf["spark.driver.bindAddress"] = "0.0.0.0"
+    return conf
 
 
 def session(app_name: str = "contexta-mig", catalog: str = "iceberg"):

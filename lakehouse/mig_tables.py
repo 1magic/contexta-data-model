@@ -38,6 +38,7 @@ from pyiceberg.transforms import DayTransform
 from pyiceberg.types import BooleanType, LongType, NestedField, StringType, TimestamptzType
 
 from lakehouse.catalog import catalog
+from lakehouse.mirror_tables import MIRROR_TABLES
 from lakehouse.raw_tables import RAW_TABLES
 
 NAMESPACE = "mig"
@@ -170,18 +171,20 @@ def ensure_all(namespace: str = NAMESPACE) -> list[str]:
         if cat.table_exists(ident):
             print(f"  [exists] {namespace}.{table.name}")
             continue
-        cat.create_table(
-            ident,
-            schema=table.schema,
-            partition_spec=table.spec,
-            properties={
+        kwargs = {
+            "schema": table.schema,
+            "properties": {
                 "comment": table.comment,
                 "contexta.owner": "data-model@contexta",
                 # 写进表属性，是为了让「这张表谁写」在 Iceberg 元数据里就答得出来，
                 # 而不是必须翻到 external_models.yaml 去看。
                 "contexta.written_by": table.written_by,
             },
-        )
+        }
+        # 当前态表不分分区；PyIceberg 在 partition_spec=None 时会去访问 .fields。
+        if table.spec is not None:
+            kwargs["partition_spec"] = table.spec
+        cat.create_table(ident, **kwargs)
         print(f"  [create] {namespace}.{table.name}")
         created.append(table.name)
     return created

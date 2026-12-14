@@ -161,3 +161,91 @@
     event_seq: BIGINT
     is_latest_event: BOOLEAN
     seconds_since_created: BIGINT
+
+# ── 业务库镜像 raw 表（ingest/mirror 写；flex SQLMesh 模型只读）────────────
+# 原始镜像保留 modify_time 版本；当前态由 Spark gateway 的
+# models/mig/flex_order_current.sql / flex_order_renew_current.sql 计算。
+# 目标表 mig.* 现在由 SQLMesh 管理，不再在这里声明为 EXTERNAL。
+- name: iceberg.raw.cm_flex_order
+  description: 灵活短租订单增量镜像（保留 modify_time 版本，供 mig 当前态模型读取）
+  columns:
+    id: VARCHAR
+    project_id: VARCHAR
+    project_name: VARCHAR
+    order_no: VARCHAR
+    order_team_id: VARCHAR
+    order_team_no: VARCHAR
+    customer_id: VARCHAR
+    agreement_id: VARCHAR
+    resource_id: VARCHAR
+    company_id: VARCHAR
+    company_name: VARCHAR
+    stock_id: VARCHAR
+    stock_name: VARCHAR
+    begin_time: TIMESTAMP
+    end_time: TIMESTAMP
+    occupant_time: TIMESTAMP
+    terraces_time: TIMESTAMP
+    occupant_out_time: TIMESTAMP
+    sys_begin_date: DATE
+    sys_end_date: DATE
+    signed_method: VARCHAR
+    signed_time: TIMESTAMP
+    signed_by: VARCHAR
+    closed_time: TIMESTAMP
+    closed_by: VARCHAR
+    closed_reason: VARCHAR
+    status: VARCHAR
+    check_status: VARCHAR
+    type: VARCHAR
+    is_terraces: INTEGER
+    pay_type: INTEGER
+    pay_mode: INTEGER
+    order_source: VARCHAR
+    previous_order_id: VARCHAR
+    customer_type: VARCHAR
+    added_tax_rate: DECIMAL(18,2)
+    service_fee_rate: DECIMAL(10,0)
+    channel: VARCHAR
+    channel_order_id: VARCHAR
+    market_channel_text: VARCHAR
+    market_child_channel_text: VARCHAR
+    market: VARCHAR
+    guarantee_rule: VARCHAR
+    is_work_account: INTEGER
+    is_relation: INTEGER
+    remark: VARCHAR
+    create_time: TIMESTAMP
+    modify_time: TIMESTAMP
+    is_delete: INTEGER
+    create_user_id: VARCHAR
+    create_user_name: VARCHAR
+    responsible_user_id: VARCHAR
+    responsible_user_name: VARCHAR
+    latest_checkout_time: TIMESTAMP
+    source_id: VARCHAR
+    ingest_batch_id: VARCHAR
+    ingested_at: TIMESTAMP WITH TIME ZONE
+
+- name: iceberg.raw.cm_flex_order_renew
+  description: 灵活短租续租单增量镜像（保留 modify_time 版本，供 mig 当前态模型读取）
+  columns:
+    id: VARCHAR
+    order_renew_id: VARCHAR
+    order_id: VARCHAR
+    project_id: VARCHAR
+    project_name: VARCHAR
+    order_team_id: VARCHAR
+    customer_id: VARCHAR
+    type: VARCHAR
+    remark: VARCHAR
+    create_user_id: VARCHAR
+    create_user_name: VARCHAR
+    status: VARCHAR
+    is_finish: INTEGER
+    create_time: TIMESTAMP
+    modify_time: TIMESTAMP
+    is_delete: INTEGER
+    source_id: VARCHAR
+    ingest_batch_id: VARCHAR
+    ingested_at: TIMESTAMP WITH TIME ZONE

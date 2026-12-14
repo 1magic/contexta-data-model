@@ -1,4 +1,6 @@
 .env
+# 测试栈的 env（模板 .env.test.example 要进库）
+.env.test
 __pycache__/
 *.pyc
 .pytest_cache/
@@ -6,3 +8,5 @@ __pycache__/
 *.log
 .state/
 .cache/
+# Spark/Derby 的本地运行时（跑过本地 Spark gateway 就会生成，别提交）
+transforms/metastore_db/
