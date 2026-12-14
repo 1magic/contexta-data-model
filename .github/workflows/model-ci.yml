@@ -144,7 +144,6 @@ jobs:
 
       # GitHub runner 未登录拉 Docker Hub 会被限流；用 secrets 里的 PAT 登录。
       - name: login Docker Hub（提高拉取限额）
-        if: ${{ secrets.DOCKERHUB_USERNAME != '' && secrets.DOCKERHUB_TOKEN != '' }}
         uses: docker/login-action@v3
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
