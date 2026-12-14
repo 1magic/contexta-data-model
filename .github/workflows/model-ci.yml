@@ -51,32 +51,16 @@ jobs:
           cache: pip
           cache-dependency-path: data-platform/infra/requirements-dev.txt
 
-      # sqlmesh lint 会加载 config.py 并实例化 spark gateway，需要 JVM。
-      - name: setup java 17（Spark 3.5）
-        uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: "17"
-
-      - name: 安装 L1 依赖（不装 dagster；pyspark 是 lint 加载 config.py 所需）
+      - name: 安装 L1 依赖（不装 pyspark / dagster；lint 已移到 bot job）
         run: |
           python -m pip install --upgrade pip
-          # config.py 声明了 spark gateway，sqlmesh lint 加载配置时会 import spark 引擎。
-          pip install pyyaml jsonschema pytest pyiceberg pyarrow "sqlmesh[trino]" \
-            "pyspark>=3.5.10,<3.6" psycopg2-binary
+          pip install pyyaml jsonschema pytest pyiceberg pyarrow "sqlmesh[trino]" psycopg2-binary
 
       - name: 声明层静态守卫
         run: python data-platform/verify/plan_guard.py --static
 
       - name: 契约测试（1 正 N 反）
         run: python -m pytest data-model/tests -q
-
-      - name: 准备 Spark/Iceberg jars（config.py 的 spark gateway 会加载）
-        run: make -C data-platform/infra spark-setup
-
-      - name: SQLMesh lint
-        working-directory: data-model/transforms
-        run: sqlmesh lint
 
       - name: dev 环境禁止 restate
         run: |
@@ -211,6 +195,12 @@ jobs:
           python -m lakehouse.raw_tables ensure
           python -m lakehouse.parsed_tables ensure
           python -m lakehouse.mig_tables ensure
+
+      # lint 会实例化 config.py 的 spark gateway 并连 Iceberg REST，
+      # 所以必须在测试栈就绪之后跑（不能再放 static job）。
+      - name: SQLMesh lint
+        working-directory: data-model/transforms
+        run: sqlmesh lint
 
       - name: 运行官方 CI/CD Bot
         working-directory: data-model
