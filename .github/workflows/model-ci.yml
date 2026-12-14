@@ -51,10 +51,12 @@ jobs:
           cache: pip
           cache-dependency-path: data-platform/infra/requirements-dev.txt
 
-      - name: 安装 L1 依赖（不装 pyspark / dagster）
+      - name: 安装 L1 依赖（不装 dagster；pyspark 是 lint 加载 config.py 所需）
         run: |
           python -m pip install --upgrade pip
-          pip install pyyaml jsonschema pytest pyiceberg pyarrow "sqlmesh[trino]" psycopg2-binary
+          # config.py 声明了 spark gateway，sqlmesh lint 加载配置时会 import spark 引擎。
+          pip install pyyaml jsonschema pytest pyiceberg pyarrow "sqlmesh[trino]" \
+            "pyspark>=3.5.10,<3.6" psycopg2-binary
 
       - name: 声明层静态守卫
         run: python data-platform/verify/plan_guard.py --static
@@ -155,6 +157,9 @@ jobs:
             docker compose -f data-platform/infra/docker-compose.yml \
               --env-file data-platform/infra/.env.test -p contexta-test "$@"
           }
+          # postgres 是本地构建镜像（Dockerfile.postgres），registry 里没有，
+          # 必须先 build；直接 up 会去 pull 然后 pull access denied。
+          dc build postgres
           dc up -d postgres minio
           for _ in $(seq 1 60); do
             dc exec -T postgres pg_isready -U contexta -d contexta >/dev/null 2>&1 && break
