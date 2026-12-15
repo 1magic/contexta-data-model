@@ -49,7 +49,8 @@ python -m cli dev ingest --source seed_s3_apac
 python -m cli dev parse
 ```
 
-`ctx` CLI 由 `contexta-data-platform` 发布（wheel / 固定 digest 镜像）。当前工作区可直接从平台仓运行。
+`ctx` CLI 由 `contexta-data-platform` 发布：`pip install contexta-runtime`（wheel）或固定 digest 镜像。
+当前工作区可直接从平台仓运行（`cd ../data-platform && python -m cli ...`）。
 
 ## 开发约定
 
