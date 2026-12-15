@@ -192,12 +192,13 @@ jobs:
           curl -sf http://localhost:8081/v1/info >/dev/null
 
       # 外部表在 external_models.yaml 里声明了列，但 plan 仍需要真实表存在。
-      - name: 建 Iceberg 表（raw / bronze.doc_text / mig）
+      - name: 建 Iceberg 表（raw / bronze.doc_text / mig / mirror）
         working-directory: data-model
         run: |
           python -m lakehouse.raw_tables ensure
           python -m lakehouse.parsed_tables ensure
           python -m lakehouse.mig_tables ensure
+          python -m lakehouse.mirror_tables ensure
 
       # lint 会实例化 config.py 的 spark gateway 并连 Iceberg REST，
       # 所以必须在测试栈就绪之后跑（不能再放 static job）。
