@@ -1,0 +1,41 @@
+name: silver.ticket_current
+layer: silver
+materialization: INCREMENTAL_BY_UNIQUE_KEY
+primary_key:
+- source_id
+- tenant_id
+- ticket_id
+description: 每个工单的当前状态（一工单一行）。bronze 是事件流水，这里按 occurred_at 收成工单当前态。
+columns:
+- name: source_id
+  type: VARCHAR
+- name: tenant_id
+  type: VARCHAR
+- name: ticket_id
+  type: VARCHAR
+- name: current_status
+  type: VARCHAR
+- name: current_priority
+  type: VARCHAR
+- name: current_assignee
+  type: VARCHAR
+- name: created_at
+  type: TIMESTAMP WITH TIME ZONE
+- name: closed_at
+  type: TIMESTAMP WITH TIME ZONE
+- name: last_event_at
+  type: TIMESTAMP WITH TIME ZONE
+- name: last_event_type
+  type: VARCHAR
+- name: current_event_id
+  type: VARCHAR
+- name: current_batch_id
+  type: VARCHAR
+- name: event_count
+  type: BIGINT
+- name: pii
+  type: VARCHAR
+- name: owner
+  type: VARCHAR
+- name: current_schema_version
+  type: VARCHAR

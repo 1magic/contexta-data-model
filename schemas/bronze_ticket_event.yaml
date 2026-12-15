@@ -1,0 +1,31 @@
+name: bronze.ticket_event
+layer: bronze
+materialization: FULL
+description: 当前有效的事件：每个 (源, event_id) 取最新一次接入。事件流本身 append-only，这里只收掉重复接入。
+columns:
+- name: event_id
+  type: VARCHAR
+- name: schema_version
+  type: VARCHAR
+- name: source_id
+  type: VARCHAR
+- name: ingest_batch_id
+  type: VARCHAR
+- name: ticket_id
+  type: VARCHAR
+- name: event_type
+  type: VARCHAR
+- name: tenant_id
+  type: VARCHAR
+- name: priority
+  type: VARCHAR
+- name: payload
+  type: VARCHAR
+- name: occurred_at
+  type: TIMESTAMP WITH TIME ZONE
+- name: ingested_at
+  type: TIMESTAMP WITH TIME ZONE
+- name: pii
+  type: VARCHAR
+- name: owner
+  type: VARCHAR

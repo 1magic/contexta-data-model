@@ -9,4 +9,4 @@ __pycache__/
 .state/
 .cache/
 # Spark/Derby 的本地运行时（跑过本地 Spark gateway 就会生成，别提交）
-transforms/metastore_db/
+metastore_db/

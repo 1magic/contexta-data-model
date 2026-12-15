@@ -1,0 +1,34 @@
+name: silver.doc_object
+layer: silver
+materialization: INCREMENTAL_BY_UNIQUE_KEY
+primary_key:
+- source_id
+- object_uri
+description: 每个源对象的当前内容状态（一对象一行）。bronze 是内容版本流水，这里收成对象当前态。
+columns:
+- name: source_id
+  type: VARCHAR
+- name: object_uri
+  type: VARCHAR
+- name: current_asset_id
+  type: VARCHAR
+- name: object_sha256
+  type: VARCHAR
+- name: object_size_bytes
+  type: BIGINT
+- name: object_content_type
+  type: VARCHAR
+- name: title
+  type: VARCHAR
+- name: lang
+  type: VARCHAR
+- name: owner
+  type: VARCHAR
+- name: pii
+  type: VARCHAR
+- name: current_ingested_at
+  type: TIMESTAMP WITH TIME ZONE
+- name: current_batch_id
+  type: VARCHAR
+- name: current_schema_version
+  type: VARCHAR

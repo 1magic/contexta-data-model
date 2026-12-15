@@ -1,0 +1,17 @@
+name: silver.evidence_anchor
+layer: silver
+materialization: FULL
+description: 证据锚点：每个 chunk 在原文里的定位信息。P1 只有 chars 一种，P2 加 page/bbox（加 key 不改表结构）。
+columns:
+- name: anchor_id
+  type: VARCHAR
+- name: chunk_id
+  type: VARCHAR
+- name: kind
+  type: VARCHAR
+- name: locator
+  type: VARCHAR
+- name: resolved
+  type: BOOLEAN
+- name: object_uri
+  type: VARCHAR

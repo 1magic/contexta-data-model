@@ -1,0 +1,75 @@
+# 模型包契约（ADR 0014 · MPC v1）
+# 输入只写逻辑表名；输出由平台校验命名/分区后建表；engine 只是提示（平台可覆盖）。
+# 路径相对模型仓根。manifest JSON Schema 由平台维护、`ctx` 校验。
+schema_version: 1
+project: contexta-data-model
+owner: data-team@contexta
+inputs:
+- raw.doc_asset
+- raw.ticket_event
+- bronze.doc_text
+- raw.cm_flex_order
+- raw.cm_flex_order_renew
+outputs:
+- name: bronze.doc_asset
+  layer: bronze
+  schema: schemas/bronze_doc_asset.yaml
+  materialization: FULL
+- name: bronze.ticket_event
+  layer: bronze
+  schema: schemas/bronze_ticket_event.yaml
+  materialization: FULL
+- name: mig.flex_order_current
+  layer: mig
+  schema: schemas/mig_flex_order_current.yaml
+  materialization: FULL
+- name: mig.flex_order_renew_current
+  layer: mig
+  schema: schemas/mig_flex_order_renew_current.yaml
+  materialization: FULL
+- name: silver.doc_chunk
+  layer: silver
+  schema: schemas/silver_doc_chunk.yaml
+  materialization: FULL
+- name: silver.doc_object
+  layer: silver
+  schema: schemas/silver_doc_object.yaml
+  materialization: INCREMENTAL_BY_UNIQUE_KEY
+- name: silver.evidence_anchor
+  layer: silver
+  schema: schemas/silver_evidence_anchor.yaml
+  materialization: FULL
+- name: silver.ticket_current
+  layer: silver
+  schema: schemas/silver_ticket_current.yaml
+  materialization: INCREMENTAL_BY_UNIQUE_KEY
+models:
+- path: sqlmesh/models/bronze/doc_asset.sql
+  engine: trino
+- path: sqlmesh/models/bronze/ticket_event.sql
+  engine: trino
+- path: sqlmesh/models/mig/flex_order_current.sql
+  engine: spark
+- path: sqlmesh/models/mig/flex_order_renew_current.sql
+  engine: spark
+- path: sqlmesh/models/silver/doc_chunk.sql
+  engine: trino
+- path: sqlmesh/models/silver/doc_object.sql
+  engine: trino
+- path: sqlmesh/models/silver/evidence_anchor.sql
+  engine: trino
+- path: sqlmesh/models/silver/ticket_current.sql
+  engine: trino
+spark_jobs:
+- path: spark/clean_doc_asset.py
+  output: mig.doc_asset
+  engine: spark
+- path: spark/clean_ticket_activity.py
+  output: mig.ticket_activity
+  engine: spark
+tests:
+- path: tests/model/bronze.py
+- path: tests/model/silver.py
+- path: tests/model/ticket_current.py
+- path: tests/model/chunk.py
+- path: tests/model/evidence_anchor.py
