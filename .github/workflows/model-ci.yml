@@ -137,7 +137,7 @@ jobs:
           # 必须装 pyspark：config.py 声明了 spark gateway，SQLMesh 加载项目时会
           # 校验所有 gateway；即使本次只用 trino，也会 import spark 引擎。
           pip install "sqlmesh[github,trino]" "pyspark>=3.5.10,<3.6" \
-            "pyiceberg[pyarrow,s3fs]" psycopg2-binary
+            "pyiceberg[pyarrow,s3fs]" psycopg2-binary pyyaml
 
       - name: 准备 Spark/Iceberg jars（config.py 的 spark gateway 会加载）
         run: make -C data-platform/infra spark-setup
