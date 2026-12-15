@@ -12,7 +12,8 @@ contract: doc_asset@1.0.0
 
 serving: true    # 亚太区的真实语料，用户问到的就是这些文档
 
-s3:
+connector:
+  type: s3
   bucket: contexta-landing
   prefix: seed_s3_apac/
 

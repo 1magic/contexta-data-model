@@ -100,9 +100,31 @@ m9 的断言和产品改动同时发生，那会让人分不清「断言不严�
 | 11 | `ops.audit_event` | event_id, actor, role, action, object, evidence_refs, release_id, trace_id | append | M4 | ⬜ 待建 |
 | 12 | `ops.hitl_task` | task_id, action, payload, trigger_reason, status, approved_by | upsert | M4 | ⬜ 待建 |
 | 13 | `ops.idempotency_key` | key(PK), scope, request_hash, status, response | upsert（抢-执行-回填） | P1（计划外） | ✅ 已落地（ADR 0004） |
-| 14 | `ops.eval_report` | eval_report_id, golden_set_size, metrics(jsonb), passed | append | P2（计划外） | ✅ 已落地（ADR 0006-D2） |
+| 14 | `ops.eval_report` | eval_report_id, golden_set_size, metrics(jsonb), passed, index_release, embedding_model, judge_name, top_k, llm_name | append | P2（计划外） | ✅ 已落地（ADR 0006-D2。后四列是「尺子」：换编码器 / 换判据 / 换窗口 / 换生成侧，各自改变指标数值但指标名不变。`index_release` 是第五把尺子，见下） |
 | 15 | `ops.chat_log` | trace_id(PK), question, answer, refused/degraded(+理由), cited_ids(jsonb), retrieval(jsonb), mode, release_id, origin, elapsed_ms, tokens | append（**不可改**） | P2（计划外） | ✅ 已落地（ADR 0007。`retrieval` 存当次检索快照 —— 没有它就无法证明「同一个问句当时返回了别的东西」） |
 | 16 | `ops.bad_case` | bad_case_id(PK), trace_id(FK), source, severity, status, note | upsert（状态可流转） | P2（计划外） | ✅ 已落地（ADR 0007。`UNIQUE(trace_id, source)` 让规则每天扫一遍也不长重复行） |
+
+### `ops.eval_report.index_release`：第五把尺子，也是第一把「量对象的尺子」
+
+前四列（`embedding_model` / `judge_name` / `top_k` / `llm_name`）记的都是**用什么量**。
+这一列记的是**量的是什么** —— 这份分数评的是哪一个索引批次。
+
+前四次是同一个失效形态：对象没变、尺子换了，指标名不变、数值不可比，
+于是门禁把「换尺子」报成「涨了 / 退步」。这一次方向相反：**尺子没变，对象变了**。
+
+2026-12-09 实际撞上的那条链：
+
+- 手上唯一一份不带 `:replay` 的干净报告（`eval_20261209_055356_hybrid@full`）
+  是在数据 `d4d4dacd` 上跑出来的；
+- 当天回归跑完（m10 真跑 `ingest_all`），数据前进到 `f8a5b425`，索引重建出新批次；
+- 要发布的 manifest 钉的是**新批次**，而证据来自**旧数据**；
+- 报告里没有任何一列能看出这件事 —— 「用 A 批次的证据发布 B 批次」查不出来，
+  而它不报错、不红，`checklist` 也照样判「评测证据 ✓」。
+
+可空而不是回填：历史报告确实不知道自己评的是哪个批次，回填是**猜**，
+而这一列存在的意义就是「不猜」。`NULL` = 不知道。
+真正的判据不是「这列有没有值」，是「这份报告能不能为这个批次作证」——
+所以 `check_eval_evidence()` 只要求**新报告**有值，老报告缺了是事实，不是缺陷。
 
 ### 计划外的第 13 张：`ops.idempotency_key`（B9 要求，清单漏了）
 计划 §6.6 的 B9 明文要求「`idempotency_key` 落库」，但 §4.3 的 12 张表里没有它的位置。

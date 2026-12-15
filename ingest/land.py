@@ -87,11 +87,20 @@ def existing_sha256(source_id: str) -> set[tuple]:
 
 def append(records: list[dict], spec: SourceSpec, batch_id: str) -> LandResult:
     table = table_for_contract(spec.contract_name)
-
     if not records:
         return LandResult(0, 0, current_commit(), None, table.name)
-
     rows = [flatten(table, r) for r in records]
+    return append_rows(table, rows, spec, batch_id)
+
+
+def append_rows(table, rows: list[dict], spec: SourceSpec, batch_id: str) -> LandResult:
+    """把已经拍平/原生的行 append 进 Iceberg。契约管线和镜像管线共用。
+
+    `table` 只要求有 `.name` / `.schema` / `.dedupe_key`——RawTable 和 MirrorTable
+    都满足。这就是「唯一写湖仓的地方」不被加表拖累的关键。
+    """
+    if not rows:
+        return LandResult(0, 0, current_commit(), None, table.name)
 
     seen = existing_keys(table, spec.source_id)
     # 批内也要去重：`seen` 是批前一次性算出来的，如果只做一次 filter，

@@ -1,0 +1,239 @@
+name: SQLMesh CI/CD Bot
+
+# 官方集成：https://sqlmesh.readthedocs.io/en/stable/integrations/github/
+#
+# 与官方示例的差异只有三处，都是本仓结构决定的，不是偏离：
+#   1. SQLMesh 项目在 data-model/transforms，不在仓库根 —— 用 `-p transforms`。
+#   2. 两个仓：本 workflow 在 data-model；data-platform 提供 compose 和静态守卫。
+#   3. PR 环境 plan 必须连真实网关，所以 bot 之前要先起测试栈。
+#      官方示例假设仓库的网关（Databricks 等）本来就可达。
+#
+# 本 workflow 只做「PR 环境 plan + 注释 + 校验」，**不自动部署、不自动合并**：
+# 运行时由 dagster-daemon 负责（desynchronized 模式）。要开启自动部署，
+# 按官方文档配 merge_method / enable_deploy_command / required approver。
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+  push:
+    branches: [main]
+
+run-name: SQLMesh Bot · ${{ github.head_ref || github.ref_name }}
+
+concurrency:
+  group: sqlmesh-bot-${{ github.head_ref || github.ref_name }}
+  cancel-in-progress: true
+
+jobs:
+  # 快速门禁：不连任何服务，专门抓「声明层漂移」。
+  # 官方 bot 不覆盖这一层（它只会在栈起来后看 plan），而这层最便宜、最先该红。
+  static:
+    name: 声明层静态守卫 + 契约测试
+    runs-on: ubuntu-latest
+    steps:
+      - name: checkout data-model（本仓）
+        uses: actions/checkout@v4
+        with:
+          path: data-model
+
+      - name: checkout data-platform（守卫脚本）
+        uses: actions/checkout@v4
+        with:
+          repository: 1magic/contexta-data-platform
+          path: data-platform
+          token: ${{ secrets.DATA_PLATFORM_TOKEN || github.token }}
+
+      - name: setup python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: data-platform/infra/requirements-dev.txt
+
+      - name: 安装 L1 依赖（不装 pyspark / dagster；lint 已移到 bot job）
+        run: |
+          python -m pip install --upgrade pip
+          pip install pyyaml jsonschema pytest pyiceberg pyarrow "sqlmesh[trino]" psycopg2-binary
+
+      - name: 声明层静态守卫
+        run: python data-platform/verify/plan_guard.py --static
+
+      - name: 契约测试（1 正 N 反）
+        run: python -m pytest data-model/tests -q
+
+      - name: dev 环境禁止 restate
+        run: |
+          python - <<'PY'
+          import re, sys
+          text = open("data-platform/infra/Makefile", encoding="utf-8").read()
+          m = re.search(r"(?ms)^plan-dev:.*?(?=^[A-Za-z0-9_.-]+:)", text)
+          # 只看真正传给 SQLMesh 的命令行；守卫提示文字里也会出现这个参数名。
+          bad = [ln for ln in (m.group(0).splitlines() if m else [])
+                 if "SQLMESH" in ln and "--restate-model" in ln]
+          if bad:
+              print("plan-dev 不允许向 SQLMesh 传 --restate-model：dev 与 prod 共享物理表", file=sys.stderr)
+              for ln in bad:
+                  print("  " + ln.strip(), file=sys.stderr)
+              sys.exit(1)
+          print("plan-dev restate guard OK")
+          PY
+
+  # 官方 bot：创建 PR 环境、跑 plan、把结果发成 PR 注释与 check run。
+  sqlmesh-bot:
+    name: SQLMesh 官方 CI/CD Bot（PR 环境 plan）
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      # 官方要求的四项
+      contents: write        # 读取 PR 代码（将来自动合并也用它）
+      issues: write          # 发 PR 注释
+      checks: write          # 更新 check run
+      pull-requests: write   # 读 PR / 将来合并
+    env:
+      # 指向测试栈。端口按 infra/.env.test 错开，和本地 test 栈一致。
+      CONTEXTA_CATALOG_URI: http://localhost:19121/iceberg/
+      CONTEXTA_WAREHOUSE: s3://contexta-test/warehouse
+      CONTEXTA_NESSIE_API: http://localhost:19121/api
+      S3_ENDPOINT: http://localhost:9100
+      S3_ACCESS_KEY: minioadmin
+      S3_SECRET_KEY: minioadmin
+      S3_REGION: us-east-1
+      # config.py 从这些变量计算连接。不要再导出 SQLMESH__GATEWAYS__TRINO__*：
+      # 那会整体替换 connection 字典，把 host/user/catalog 丢掉。
+      TRINO_HOST: localhost
+      TRINO_PORT: "8081"
+      PG_HOST: localhost
+      PG_PORT: "5433"
+      SQLMESH_DB_PASSWORD: contexta_sqlmesh_dev
+    steps:
+      # 官方要求：checkout PR 的 merge ref（不是分支头），plan 才是「合并后会发生什么」。
+      - name: checkout PR merge ref
+        uses: actions/checkout@v4
+        with:
+          path: data-model
+          ref: refs/pull/${{ github.event.pull_request.number }}/merge
+
+      - name: checkout data-platform（compose / 表定义脚本）
+        uses: actions/checkout@v4
+        with:
+          repository: 1magic/contexta-data-platform
+          path: data-platform
+          token: ${{ secrets.DATA_PLATFORM_TOKEN || github.token }}
+
+      - name: setup python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      # Spark 3.5 官方支持 8/11/17；runner 默认 java 可能是 21。
+      - name: setup java 17（Spark 3.5）
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: 安装 bot 依赖（官方要求 sqlmesh[github]）
+        run: |
+          python -m pip install --upgrade pip
+          # 必须装 pyspark：config.py 声明了 spark gateway，SQLMesh 加载项目时会
+          # 校验所有 gateway；即使本次只用 trino，也会 import spark 引擎。
+          pip install "sqlmesh[github,trino]" "pyspark>=3.5.10,<3.6" \
+            "pyiceberg[pyarrow,s3fs]" psycopg2-binary pyyaml
+
+      - name: 准备 Spark/Iceberg jars（config.py 的 spark gateway 会加载）
+        run: make -C data-platform/infra spark-setup
+
+      # GitHub runner 未登录拉 Docker Hub 会被限流；用 secrets 里的 PAT 登录。
+      - name: login Docker Hub（提高拉取限额）
+        uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: 起测试栈（PG / MinIO / Nessie / Trino）
+        run: |
+          set -euo pipefail
+          cp data-platform/infra/.env.test.example data-platform/infra/.env.test
+          dc() {
+            docker compose -f data-platform/infra/docker-compose.yml \
+              --env-file data-platform/infra/.env.test -p contexta-test "$@"
+          }
+          # postgres / minio 都是本地构建镜像（Dockerfile.postgres / Dockerfile.minio），
+          # registry 里没有；必须先 build，直接 up 会去 pull 然后失败。
+          dc build postgres minio
+          dc up -d postgres minio
+          for _ in $(seq 1 60); do
+            dc exec -T postgres pg_isready -U contexta -d contexta >/dev/null 2>&1 && break
+            sleep 2
+          done
+          for _ in $(seq 1 60); do
+            dc exec -T minio mc ready local >/dev/null 2>&1 && break
+            sleep 2
+          done
+          # 一次性服务用 `up -d` 起，不用 `run --rm`：nessie 依赖 pg-init 的
+          # `service_completed_successfully`，而 `run --rm` 会把容器删掉，依赖判断不到。
+          dc up -d minio-init pg-init
+          for name in ctx-test-minio-init ctx-test-pg-init; do
+            for _ in $(seq 1 60); do
+              status="$(docker inspect -f '{{.State.Status}}' "$name" 2>/dev/null || true)"
+              [ "$status" = "exited" ] && break
+              sleep 2
+            done
+            code="$(docker inspect -f '{{.State.ExitCode}}' "$name" 2>/dev/null || echo missing)"
+            if [ "$code" != "0" ]; then
+              echo "$name 没有成功退出（exit=$code）" >&2
+              exit 1
+            fi
+          done
+          dc up -d nessie trino
+          for _ in $(seq 1 80); do
+            curl -sf http://localhost:8081/v1/info >/dev/null && break
+            sleep 3
+          done
+          curl -sf http://localhost:8081/v1/info >/dev/null
+
+      # 外部表在 external_models.yaml 里声明了列，但 plan 仍需要真实表存在。
+      - name: 建 Iceberg 表（raw / bronze.doc_text / mig / mirror）
+        working-directory: data-model
+        run: |
+          python -m lakehouse.raw_tables ensure
+          python -m lakehouse.parsed_tables ensure
+          python -m lakehouse.mig_tables ensure
+          python -m lakehouse.mirror_tables ensure
+
+      # lint 会实例化 config.py 的 spark gateway 并连 Iceberg REST，
+      # 所以必须在测试栈就绪之后跑（不能再放 static job）。
+      - name: SQLMesh lint
+        working-directory: data-model/transforms
+        run: sqlmesh lint
+
+      - name: 运行官方 CI/CD Bot
+        working-directory: data-model
+        run: |
+          # 用带 Spark/Iceberg 兼容补丁的入口；当前网关是 Trino，补丁 no-op，
+          # 切到 Spark gateway 后自动生效。见 transforms/SPARK_COMPAT.md。
+          python transforms/sqlmesh_cicd_patched.py -p transforms github \
+            --token "${{ secrets.GITHUB_TOKEN }}" run-all
+
+      # Breaking 门：bot 只发预览，不阻断；这里再跑一次只读 plan，用 plan_guard 硬拦。
+      # 放行方式：PR 加 allow-breaking label（并在 PR 描述里写明原因）。
+      - name: Plan guard（Breaking 阻断）
+        working-directory: data-model
+        env:
+          ALLOW_BREAKING: ${{ contains(github.event.pull_request.labels.*.name, 'allow-breaking') }}
+        run: |
+          set -euo pipefail
+          python transforms/sqlmesh_patched.py -p transforms \
+            --log-file-dir /tmp/sqlmesh-logs plan prod --no-prompts --skip-backfill \
+            > "$RUNNER_TEMP/sqlmesh-plan.txt" 2>&1 || true
+          cat "$RUNNER_TEMP/sqlmesh-plan.txt"
+          extra=""
+          if [ "${ALLOW_BREAKING:-false}" = "true" ]; then extra="--allow-breaking"; fi
+          python ../data-platform/verify/plan_guard.py \
+            --plan "$RUNNER_TEMP/sqlmesh-plan.txt" $extra
+
+      - name: 失败时抓容器日志
+        if: failure()
+        run: |
+          docker compose -f data-platform/infra/docker-compose.yml \
+            --env-file data-platform/infra/.env.test -p contexta-test \
+            logs --no-color --tail=200 || true

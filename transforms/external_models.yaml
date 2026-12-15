@@ -81,3 +81,171 @@
     block_count: BIGINT
     parsed_hash: VARCHAR
     parsed_at: TIMESTAMP WITH TIME ZONE
+
+# 第四张外部表，也是**第一张由 Spark 作业写的表**（`mig` 层）。
+#
+# 和上面的 doc_text 相比只换了一样东西：写入引擎。那个是 Python 解析作业，
+# 这个是 Spark 清洗作业（`python -m mig.clean_doc_asset`）。契约完全一样 ——
+# SQLMesh 声明列、只读、不重建，「有新数据了」的信号由编排层 restate 传进来。
+#
+# 为什么单独一个 schema 而不是写进 bronze：bronze / silver 归 SQLMesh 管，
+# 两个写入者管同一张表是红线（data-platform/infra/ROADMAP.md §4）。
+# 名字上把写入者分开，谁写哪张表不用查文档。
+#
+# 这张表的结构**与 bronze.doc_asset 逐列相同**，是刻意的：Spark 版清洗要拿
+# Trino 版对拍，结构对不上就没法比行。对拍是这条链路唯一的正确性证据 ——
+# 「跑绿了」什么都证明不了，SQLMesh Spark 网关那次就是跑绿、有表、0 行。
+#
+# 谁改这里：lakehouse/mig_tables.py 的 MIG_TABLES 改了结构，这里必须同步改。
+# 两边不同步**不会当场报错**，只会在 plan 阶段露出一份对不上的列清单。
+- name: iceberg.mig.doc_asset
+  description: Spark 清洗作业产出的当前有效文档资产（与 bronze.doc_asset 同结构，可逐行对拍）
+  columns:
+    asset_id: VARCHAR
+    schema_version: VARCHAR
+    source_id: VARCHAR
+    ingest_batch_id: VARCHAR
+    object_uri: VARCHAR
+    object_sha256: VARCHAR
+    object_size_bytes: BIGINT
+    object_content_type: VARCHAR
+    title: VARCHAR
+    lang: VARCHAR
+    pii: VARCHAR
+    owner: VARCHAR
+    ingested_at: TIMESTAMP WITH TIME ZONE
+    source_updated_at: TIMESTAMP WITH TIME ZONE
+
+# 第二个 Spark 作业的出口，也是本层第一个 **join** 作业
+# （`python -m mig.clean_ticket_activity`）。
+#
+# 和上面那张的区别：那张是「去重」，这张是「事件流 LEFT JOIN 工单当前态」。
+# 列分成四段，顺序不是随意的：
+#   1-13  事件本体，与 raw.ticket_event 同序同名 → 能直接 EXCEPT 对拍
+#   14-15 从 payload 解出的业务字段（下游不必再摸 payload）
+#   16-24 工单维度，与 silver.ticket_current 同义 → 取 DISTINCT 后能逐列对拍
+#   25-27 派生（事件序号 / 是否最新 / 距建单秒数）
+# 分段是为了「哪一段出错一眼可辨」，混在一起就只能靠肉眼。
+#
+# ⚠️ 时间列都声明成 TIMESTAMP WITH TIME ZONE：Iceberg 底层存的就是 timestamptz，
+# Spark 那边显示成会话时区（Asia/Shanghai）的无时区 timestamp，Trino 显示 UTC ——
+# **同一个时刻，显示差 8 小时**。实测往返无损，但比对时必须在同一侧看
+# （验证统一走 Trino），否则会误判成整体偏移。
+- name: iceberg.mig.ticket_activity
+  description: 工单活动明细：事件流 LEFT JOIN 工单当前态（Spark 清洗产出，可与 silver.ticket_current 对拍）
+  columns:
+    event_id: VARCHAR
+    schema_version: VARCHAR
+    source_id: VARCHAR
+    ingest_batch_id: VARCHAR
+    ticket_id: VARCHAR
+    event_type: VARCHAR
+    tenant_id: VARCHAR
+    priority: VARCHAR
+    payload: VARCHAR
+    occurred_at: TIMESTAMP WITH TIME ZONE
+    ingested_at: TIMESTAMP WITH TIME ZONE
+    pii: VARCHAR
+    owner: VARCHAR
+    event_status: VARCHAR
+    event_assignee: VARCHAR
+    ticket_current_status: VARCHAR
+    ticket_current_priority: VARCHAR
+    ticket_current_assignee: VARCHAR
+    ticket_created_at: TIMESTAMP WITH TIME ZONE
+    ticket_closed_at: TIMESTAMP WITH TIME ZONE
+    ticket_event_count: BIGINT
+    ticket_last_event_at: TIMESTAMP WITH TIME ZONE
+    ticket_last_event_type: VARCHAR
+    ticket_pii: VARCHAR
+    event_seq: BIGINT
+    is_latest_event: BOOLEAN
+    seconds_since_created: BIGINT
+
+# ── 业务库镜像 raw 表（ingest/mirror 写；flex SQLMesh 模型只读）────────────
+# 原始镜像保留 modify_time 版本；当前态由 Spark gateway 的
+# models/mig/flex_order_current.sql / flex_order_renew_current.sql 计算。
+# 目标表 mig.* 现在由 SQLMesh 管理，不再在这里声明为 EXTERNAL。
+- name: iceberg.raw.cm_flex_order
+  description: 灵活短租订单增量镜像（保留 modify_time 版本，供 mig 当前态模型读取）
+  columns:
+    id: VARCHAR
+    project_id: VARCHAR
+    project_name: VARCHAR
+    order_no: VARCHAR
+    order_team_id: VARCHAR
+    order_team_no: VARCHAR
+    customer_id: VARCHAR
+    agreement_id: VARCHAR
+    resource_id: VARCHAR
+    company_id: VARCHAR
+    company_name: VARCHAR
+    stock_id: VARCHAR
+    stock_name: VARCHAR
+    begin_time: TIMESTAMP
+    end_time: TIMESTAMP
+    occupant_time: TIMESTAMP
+    terraces_time: TIMESTAMP
+    occupant_out_time: TIMESTAMP
+    sys_begin_date: DATE
+    sys_end_date: DATE
+    signed_method: VARCHAR
+    signed_time: TIMESTAMP
+    signed_by: VARCHAR
+    closed_time: TIMESTAMP
+    closed_by: VARCHAR
+    closed_reason: VARCHAR
+    status: VARCHAR
+    check_status: VARCHAR
+    type: VARCHAR
+    is_terraces: INTEGER
+    pay_type: INTEGER
+    pay_mode: INTEGER
+    order_source: VARCHAR
+    previous_order_id: VARCHAR
+    customer_type: VARCHAR
+    added_tax_rate: DECIMAL(18,2)
+    service_fee_rate: DECIMAL(10,0)
+    channel: VARCHAR
+    channel_order_id: VARCHAR
+    market_channel_text: VARCHAR
+    market_child_channel_text: VARCHAR
+    market: VARCHAR
+    guarantee_rule: VARCHAR
+    is_work_account: INTEGER
+    is_relation: INTEGER
+    remark: VARCHAR
+    create_time: TIMESTAMP
+    modify_time: TIMESTAMP
+    is_delete: INTEGER
+    create_user_id: VARCHAR
+    create_user_name: VARCHAR
+    responsible_user_id: VARCHAR
+    responsible_user_name: VARCHAR
+    latest_checkout_time: TIMESTAMP
+    source_id: VARCHAR
+    ingest_batch_id: VARCHAR
+    ingested_at: TIMESTAMP WITH TIME ZONE
+
+- name: iceberg.raw.cm_flex_order_renew
+  description: 灵活短租续租单增量镜像（保留 modify_time 版本，供 mig 当前态模型读取）
+  columns:
+    id: VARCHAR
+    order_renew_id: VARCHAR
+    order_id: VARCHAR
+    project_id: VARCHAR
+    project_name: VARCHAR
+    order_team_id: VARCHAR
+    customer_id: VARCHAR
+    type: VARCHAR
+    remark: VARCHAR
+    create_user_id: VARCHAR
+    create_user_name: VARCHAR
+    status: VARCHAR
+    is_finish: INTEGER
+    create_time: TIMESTAMP
+    modify_time: TIMESTAMP
+    is_delete: INTEGER
+    source_id: VARCHAR
+    ingest_batch_id: VARCHAR
+    ingested_at: TIMESTAMP WITH TIME ZONE

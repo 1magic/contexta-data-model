@@ -80,7 +80,7 @@ def run(
 
     bid = batch_id or default_batch_id()
     say(f"源 {spec.source_id}（{spec.contract}）  批次 {bid}")
-    say(f"根 s3://{spec.root}")
+    say(f"根 {spec.location}")
 
     with db.connection() as conn:
         state = db.load_state(conn, spec.source_id)
