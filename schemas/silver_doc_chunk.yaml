@@ -1,0 +1,31 @@
+name: silver.doc_chunk
+layer: silver
+materialization: FULL
+description: 文档切片：一份内容版本 → 若干块。P1 薄切按空行分段，每块带可回指原文的 char 区间。只切 doc_object 当前指向的那一版内容。
+columns:
+- name: source_id
+  type: VARCHAR
+- name: asset_id
+  type: VARCHAR
+- name: object_uri
+  type: VARCHAR
+- name: parsed_hash
+  type: VARCHAR
+- name: chunk_id
+  type: VARCHAR
+- name: chunk_no
+  type: BIGINT
+- name: char_start
+  type: BIGINT
+- name: char_end
+  type: BIGINT
+- name: char_count
+  type: BIGINT
+- name: anchor
+  type: VARCHAR
+- name: heading_level
+  type: BIGINT
+- name: text
+  type: VARCHAR
+- name: quality_flags
+  type: VARCHAR

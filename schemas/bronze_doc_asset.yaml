@@ -1,0 +1,33 @@
+name: bronze.doc_asset
+layer: bronze
+materialization: FULL
+description: 当前有效的文档资产：每个 (源, asset_id) 取最新一次接入。不做业务加工（那是 silver 的事）。
+columns:
+- name: asset_id
+  type: VARCHAR
+- name: schema_version
+  type: VARCHAR
+- name: source_id
+  type: VARCHAR
+- name: ingest_batch_id
+  type: VARCHAR
+- name: object_uri
+  type: VARCHAR
+- name: object_sha256
+  type: VARCHAR
+- name: object_size_bytes
+  type: BIGINT
+- name: object_content_type
+  type: VARCHAR
+- name: title
+  type: VARCHAR
+- name: lang
+  type: VARCHAR
+- name: pii
+  type: VARCHAR
+- name: owner
+  type: VARCHAR
+- name: ingested_at
+  type: TIMESTAMP WITH TIME ZONE
+- name: source_updated_at
+  type: TIMESTAMP WITH TIME ZONE
