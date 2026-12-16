@@ -17,7 +17,8 @@ jobs:
     uses: 1magic/contexta-data-platform/.github/workflows/model-check.yml@main
 
   promote-test:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    # 本地阶段测试湖仓尚未远程可达：通过仓库变量 CONTEXTA_TEST_PROMOTE_ENABLED=true 开启
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.CONTEXTA_TEST_PROMOTE_ENABLED == 'true'
     needs: model-check
     uses: 1magic/contexta-data-platform/.github/workflows/model-promote.yml@main
     with:
