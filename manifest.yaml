@@ -19,13 +19,17 @@ outputs:
   layer: bronze
   schema: schemas/bronze_ticket_event.yaml
   materialization: FULL
-- name: mig.flex_order_current
-  layer: mig
-  schema: schemas/mig_flex_order_current.yaml
+- name: silver.flex_order_current
+  layer: silver
+  schema: schemas/silver_flex_order_current.yaml
   materialization: FULL
-- name: mig.flex_order_renew_current
-  layer: mig
-  schema: schemas/mig_flex_order_renew_current.yaml
+- name: silver.flex_order_renew_current
+  layer: silver
+  schema: schemas/silver_flex_order_renew_current.yaml
+  materialization: FULL
+- name: silver.ticket_activity
+  layer: silver
+  schema: schemas/silver_ticket_activity.yaml
   materialization: FULL
 - name: silver.doc_chunk
   layer: silver
@@ -48,10 +52,12 @@ models:
   engine: trino
 - path: sqlmesh/models/bronze/ticket_event.sql
   engine: trino
-- path: sqlmesh/models/mig/flex_order_current.sql
-  engine: spark
-- path: sqlmesh/models/mig/flex_order_renew_current.sql
-  engine: spark
+- path: sqlmesh/models/silver/flex_order_current.sql
+  engine: trino
+- path: sqlmesh/models/silver/flex_order_renew_current.sql
+  engine: trino
+- path: sqlmesh/models/silver/ticket_activity.sql
+  engine: trino
 - path: sqlmesh/models/silver/doc_chunk.sql
   engine: trino
 - path: sqlmesh/models/silver/doc_object.sql
@@ -60,13 +66,6 @@ models:
   engine: trino
 - path: sqlmesh/models/silver/ticket_current.sql
   engine: trino
-spark_jobs:
-- path: spark/clean_doc_asset.py
-  output: mig.doc_asset
-  engine: spark
-- path: spark/clean_ticket_activity.py
-  output: mig.ticket_activity
-  engine: spark
 tests:
 - path: tests/model/bronze.py
 - path: tests/model/silver.py

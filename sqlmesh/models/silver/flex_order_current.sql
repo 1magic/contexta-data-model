@@ -1,8 +1,7 @@
 MODEL (
-  name mig.flex_order_current,
+  name silver.flex_order_current,
   kind FULL,
-  gateway spark,
-  dialect spark,
+  description '灵活短租订单当前态：每个 (source_id, id) 取 modify_time 最新、且未删除的一行。',
   columns (
     id VARCHAR,
     project_id VARCHAR,

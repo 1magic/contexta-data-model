@@ -1,5 +1,5 @@
-name: mig.flex_order_current
-layer: mig
+name: silver.flex_order_current
+layer: silver
 materialization: FULL
 columns:
 - name: id

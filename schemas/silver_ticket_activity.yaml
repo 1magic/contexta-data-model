@@ -1,0 +1,58 @@
+name: silver.ticket_activity
+layer: silver
+materialization: FULL
+columns:
+- name: event_id
+  type: VARCHAR
+- name: schema_version
+  type: VARCHAR
+- name: source_id
+  type: VARCHAR
+- name: ingest_batch_id
+  type: VARCHAR
+- name: ticket_id
+  type: VARCHAR
+- name: event_type
+  type: VARCHAR
+- name: tenant_id
+  type: VARCHAR
+- name: priority
+  type: VARCHAR
+- name: payload
+  type: VARCHAR
+- name: occurred_at
+  type: TIMESTAMP WITH TIME ZONE
+- name: ingested_at
+  type: TIMESTAMP WITH TIME ZONE
+- name: pii
+  type: VARCHAR
+- name: owner
+  type: VARCHAR
+- name: event_status
+  type: VARCHAR
+- name: event_assignee
+  type: VARCHAR
+- name: ticket_current_status
+  type: VARCHAR
+- name: ticket_current_priority
+  type: VARCHAR
+- name: ticket_current_assignee
+  type: VARCHAR
+- name: ticket_created_at
+  type: TIMESTAMP WITH TIME ZONE
+- name: ticket_closed_at
+  type: TIMESTAMP WITH TIME ZONE
+- name: ticket_event_count
+  type: BIGINT
+- name: ticket_last_event_at
+  type: TIMESTAMP WITH TIME ZONE
+- name: ticket_last_event_type
+  type: VARCHAR
+- name: ticket_pii
+  type: VARCHAR
+- name: event_seq
+  type: BIGINT
+- name: is_latest_event
+  type: BOOLEAN
+- name: seconds_since_created
+  type: BIGINT
