@@ -1,17 +1,17 @@
-name: silver.ticket_current
+name: silver.record_current
 layer: silver
 materialization: INCREMENTAL_BY_UNIQUE_KEY
 primary_key:
 - source_id
 - tenant_id
-- ticket_id
-description: 每个工单的当前状态（一工单一行）。bronze 是事件流水，这里按 occurred_at 收成工单当前态。
+- record_id
+description: 每个记录的当前状态（一记录一行）。bronze 是事件流水，这里按 occurred_at 收成记录当前态。
 columns:
 - name: source_id
   type: VARCHAR
 - name: tenant_id
   type: VARCHAR
-- name: ticket_id
+- name: record_id
   type: VARCHAR
 - name: current_status
   type: VARCHAR

@@ -1,4 +1,4 @@
-name: bronze.ticket_event
+name: bronze.record_event
 layer: bronze
 materialization: FULL
 description: 当前有效的事件：每个 (源, event_id) 取最新一次接入。事件流本身 append-only，这里只收掉重复接入。
@@ -11,7 +11,7 @@ columns:
   type: VARCHAR
 - name: ingest_batch_id
   type: VARCHAR
-- name: ticket_id
+- name: record_id
   type: VARCHAR
 - name: event_type
   type: VARCHAR

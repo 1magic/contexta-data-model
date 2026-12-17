@@ -6,7 +6,7 @@ project: contexta-data-model
 owner: data-team@contexta
 inputs:
 - raw.doc_asset
-- raw.ticket_event
+- raw.record_event
 - bronze.doc_text
 - raw.cm_flex_order
 - raw.cm_flex_order_renew
@@ -15,9 +15,9 @@ outputs:
   layer: bronze
   schema: schemas/bronze_doc_asset.yaml
   materialization: FULL
-- name: bronze.ticket_event
+- name: bronze.record_event
   layer: bronze
-  schema: schemas/bronze_ticket_event.yaml
+  schema: schemas/bronze_record_event.yaml
   materialization: FULL
 - name: silver.flex_order_current
   layer: silver
@@ -27,9 +27,9 @@ outputs:
   layer: silver
   schema: schemas/silver_flex_order_renew_current.yaml
   materialization: FULL
-- name: silver.ticket_activity
+- name: silver.record_activity
   layer: silver
-  schema: schemas/silver_ticket_activity.yaml
+  schema: schemas/silver_record_activity.yaml
   materialization: FULL
 - name: silver.doc_chunk
   layer: silver
@@ -43,20 +43,20 @@ outputs:
   layer: silver
   schema: schemas/silver_evidence_anchor.yaml
   materialization: FULL
-- name: silver.ticket_current
+- name: silver.record_current
   layer: silver
-  schema: schemas/silver_ticket_current.yaml
+  schema: schemas/silver_record_current.yaml
   materialization: INCREMENTAL_BY_UNIQUE_KEY
 models:
 - path: sqlmesh/models/bronze/doc_asset.sql
   engine: trino
-- path: sqlmesh/models/bronze/ticket_event.sql
+- path: sqlmesh/models/bronze/record_event.sql
   engine: trino
 - path: sqlmesh/models/silver/flex_order_current.sql
   engine: trino
 - path: sqlmesh/models/silver/flex_order_renew_current.sql
   engine: trino
-- path: sqlmesh/models/silver/ticket_activity.sql
+- path: sqlmesh/models/silver/record_activity.sql
   engine: trino
 - path: sqlmesh/models/silver/doc_chunk.sql
   engine: trino
@@ -64,11 +64,11 @@ models:
   engine: trino
 - path: sqlmesh/models/silver/evidence_anchor.sql
   engine: trino
-- path: sqlmesh/models/silver/ticket_current.sql
+- path: sqlmesh/models/silver/record_current.sql
   engine: trino
 tests:
 - path: tests/model/bronze.py
 - path: tests/model/silver.py
-- path: tests/model/ticket_current.py
+- path: tests/model/record_current.py
 - path: tests/model/chunk.py
 - path: tests/model/evidence_anchor.py
