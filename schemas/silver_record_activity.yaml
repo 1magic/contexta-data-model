@@ -1,4 +1,4 @@
-name: silver.ticket_activity
+name: silver.record_activity
 layer: silver
 materialization: FULL
 columns:
@@ -10,7 +10,7 @@ columns:
   type: VARCHAR
 - name: ingest_batch_id
   type: VARCHAR
-- name: ticket_id
+- name: record_id
   type: VARCHAR
 - name: event_type
   type: VARCHAR
@@ -32,23 +32,23 @@ columns:
   type: VARCHAR
 - name: event_assignee
   type: VARCHAR
-- name: ticket_current_status
+- name: record_current_status
   type: VARCHAR
-- name: ticket_current_priority
+- name: record_current_priority
   type: VARCHAR
-- name: ticket_current_assignee
+- name: record_current_assignee
   type: VARCHAR
-- name: ticket_created_at
+- name: record_created_at
   type: TIMESTAMP WITH TIME ZONE
-- name: ticket_closed_at
+- name: record_closed_at
   type: TIMESTAMP WITH TIME ZONE
-- name: ticket_event_count
+- name: record_event_count
   type: BIGINT
-- name: ticket_last_event_at
+- name: record_last_event_at
   type: TIMESTAMP WITH TIME ZONE
-- name: ticket_last_event_type
+- name: record_last_event_type
   type: VARCHAR
-- name: ticket_pii
+- name: record_pii
   type: VARCHAR
 - name: event_seq
   type: BIGINT
